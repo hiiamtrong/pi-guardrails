@@ -15,7 +15,7 @@
   },
   "keywords": ["pi-package", "pi-extension", "github", "security"],
   "scripts": {
-    "test": "node --experimental-strip-types --test \"test/*.test.ts\" \"packages/claude-memory/*.test.ts\" \"packages/mcp-bridge/*.test.mjs\"",
+    "test": "node --experimental-strip-types --test \"test/*.test.ts\" \"packages/claude-memory/*.test.ts\" \"packages/mcp-bridge/*.test.mjs\" \"packages/quota/*.test.ts\"",
     "test:lazy-tools": "bun test packages/lazy-tools",
     "typecheck": "tsc --noEmit"
   },

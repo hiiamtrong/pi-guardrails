@@ -1,6 +1,15 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  isSpent,
+  quotaSnapshot,
+  refreshQuota,
+  reportQuota,
+  scoreOf,
+  SOFT_AT,
+  utilization,
+} from "../packages/quota/quota.ts";
 
 const TIERS = ["light", "standard", "heavy"] as const;
 type Tier = (typeof TIERS)[number];
@@ -30,8 +39,12 @@ type Ctx = {
     find: (provider: string, id: string) => Model | undefined;
     hasConfiguredAuth: (model: Model) => boolean;
     getProviderAuthStatus: (provider: string) => { configured: boolean };
-    findOfType: (type: "classifier", provider: string, id: string) => object | undefined;
-    classify: (model: object, context: unknown, options?: { signal?: AbortSignal }) => Promise<ClassifierResult>;
+    findOfType: (type: "classifier", provider: string, id: string) => Record<string, unknown> | undefined;
+    classify: (
+      model: Record<string, unknown>,
+      context: unknown,
+      options?: { signal?: AbortSignal },
+    ) => Promise<ClassifierResult>;
   };
 };
 type TurnEnd = {
@@ -44,6 +57,13 @@ type ExtensionAPI = {
     (event: "turn_start", handler: () => void): void;
     (event: "agent_before_settle", handler: (event: BeforeSettle) => unknown): void;
   };
+  registerCommand: (
+    name: string,
+    command: {
+      description: string;
+      handler: (args: string, ctx: { ui: { notify: (message: string, type?: "info" | "warning" | "error") => void } }) => Promise<void>;
+    },
+  ) => void;
   registerVirtualModel: (definition: {
     provider: string;
     id: string;
@@ -69,7 +89,7 @@ const DEFAULT_ANTHROPIC_TIERS: Record<Tier, string[]> = {
 const DEFAULT_CLASSIFIERS = ["typesafe/jev-latest", "openrouter/~typesafe/jev-latest", "opencode/jev-1.13-free"];
 
 type Plan = { tiers: Record<Tier, string[]>; vision: string[] };
-type Config = { classifiers: string[]; routers: Map<string, Plan> };
+type Config = { classifiers: string[]; routers: Map<string, Plan>; plans: Map<string, PlanWindow> };
 const EMPTY_TIERS: Record<Tier, string[]> = { light: [], standard: [], heavy: [] };
 // Every top-level block except classifiers is a router, auto/<key>; router and anthropic exist even when the file omits them.
 const DEFAULT_ROUTERS = new Map<string, Plan>([
@@ -89,22 +109,74 @@ const REFUSED_ERROR = /not supported when using|hosted outside|model_not_found/i
 const REFUSED_BENCH_MS = 6 * 60 * 60_000;
 const QUOTA_BENCH_MS = 30 * 60_000;
 const OVERLOAD_BENCH_MS = 2 * 60_000;
+// How long a spent plan stays out. A 5h window refills within hours, so a short retry costs little; a monthly plan does not
+// refill today, so retrying it every 30 minutes burns a failed turn each time.
+const PLAN_WINDOWS = ["5h", "day", "month"] as const;
+type PlanWindow = (typeof PLAN_WINDOWS)[number];
+const PLAN_BENCH_MS: Record<PlanWindow, number> = { "5h": QUOTA_BENCH_MS, day: 2 * 60 * 60_000, month: 6 * 60 * 60_000 };
 const DOWNGRADE_MIN_PROBABILITY = 0.8;
 const CONTEXT_USER_MESSAGES = 3;
 const benched = new Map<string, number>();
+let lastPlans = new Map<string, PlanWindow>();
 let warnedNoClassifier = false;
 
-export function benchFor(error: string): number {
-  if (REFUSED_ERROR.test(error)) return REFUSED_BENCH_MS;
-  return QUOTA_ERROR.test(error) ? QUOTA_BENCH_MS : OVERLOAD_ERROR.test(error) ? OVERLOAD_BENCH_MS : 0;
+const statePath = () =>
+  process.env.PI_AUTO_ROUTER_STATE ?? join(homedir(), ".pi", "agent", "auto-router-state.json");
+
+// Another process writes the same file, so every turn merges it in and keeps the later expiry. A cache that is missing
+// (ENOENT), unreadable (EACCES, EISDIR) or half-written is ignored: it must never fail a turn.
+function mergeBench(): void {
+  let raw: string;
+  try {
+    raw = readFileSync(statePath(), "utf8");
+  } catch {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  const now = Date.now();
+  for (const [key, until] of Object.entries(parsed)) {
+    if (typeof until === "number" && until > now && until > (benched.get(key) ?? 0)) benched.set(key, until);
+  }
 }
+
+function saveBench(): void {
+  const now = Date.now();
+  for (const [key, until] of benched) if (until <= now) benched.delete(key);
+  try {
+    writeFileSync(statePath(), JSON.stringify(Object.fromEntries(benched)));
+  } catch {
+    // shortcut: the cache is an optimisation; a read-only home must not break routing.
+  }
+}
+
+// `model` is how long that one model stays out; `plan` is how long the whole provider does, because the other models of
+// a spent plan fail the same way.
+export function benchFor(error: string, window: PlanWindow = "5h"): { model: number; plan: number } {
+  const model = REFUSED_ERROR.test(error)
+    ? REFUSED_BENCH_MS
+    : QUOTA_ERROR.test(error)
+      ? QUOTA_BENCH_MS
+      : OVERLOAD_ERROR.test(error)
+        ? OVERLOAD_BENCH_MS
+        : 0;
+  return { model, plan: PLAN_EXHAUSTED.test(error) ? PLAN_BENCH_MS[window] : 0 };
+}
+
+const windowOf = (provider: string | undefined) => (provider && lastPlans.get(provider)) || "5h";
 
 // A provider-wide bench is keyed by the bare provider name, which never contains "/" like a model ref does.
 function bench(provider: string | undefined, model: string | undefined, error: string): boolean {
-  const ms = benchFor(error);
-  if (!ms) return false;
-  benched.set(`${provider}/${model}`, Date.now() + ms);
-  if (provider && PLAN_EXHAUSTED.test(error)) benched.set(provider, Date.now() + ms);
+  const { model: modelMs, plan: planMs } = benchFor(error, windowOf(provider));
+  if (!modelMs && !(provider && planMs)) return false;
+  if (modelMs) benched.set(`${provider}/${model}`, Date.now() + modelMs);
+  if (provider && planMs) benched.set(provider, Date.now() + planMs);
+  saveBench();
   return true;
 }
 
@@ -139,7 +211,7 @@ export function loadConfig(path = configPath()): Config {
   };
   const routers = new Map(DEFAULT_ROUTERS);
   for (const [id, block] of Object.entries(parsed)) {
-    if (id === "classifiers" || block == null) continue;
+    if (id === "classifiers" || id === "plans" || block == null) continue;
     if (typeof block !== "object" || Array.isArray(block)) throw new Error(`auto-router: ${path} ${id} must be an object`);
     const { tiers, vision } = block as { tiers?: Partial<Record<Tier, unknown>>; vision?: unknown };
     const extra = Object.keys(block).filter((key) => key !== "tiers" && key !== "vision");
@@ -153,7 +225,25 @@ export function loadConfig(path = configPath()): Config {
     for (const tier of TIERS) refList(`${id}.tiers.${tier}`, merged[tier]);
     routers.set(id, { tiers: merged, vision: refList(`${id}.vision`, vision ?? []) });
   }
-  return { classifiers: refList("classifiers", parsed.classifiers ?? DEFAULT_CLASSIFIERS), routers };
+  return {
+    classifiers: refList("classifiers", parsed.classifiers ?? DEFAULT_CLASSIFIERS),
+    routers,
+    plans: planWindows(parsed.plans, path),
+  };
+}
+
+// How long each provider's plan takes to refill; it sets how long a spent plan stays out of the rotation.
+function planWindows(value: unknown, path: string): Map<string, PlanWindow> {
+  const plans = new Map<string, PlanWindow>();
+  if (value == null) return plans;
+  if (typeof value !== "object" || Array.isArray(value))
+    throw new Error(`auto-router: ${path} plans must be an object of provider to ${PLAN_WINDOWS.join(" / ")}`);
+  for (const [provider, window] of Object.entries(value)) {
+    if (!PLAN_WINDOWS.includes(window as PlanWindow))
+      throw new Error(`auto-router: ${path} plans.${provider} must be one of ${PLAN_WINDOWS.join(", ")}`);
+    plans.set(provider, window as PlanWindow);
+  }
+  return plans;
 }
 
 function textOf(message: Message): string {
@@ -258,7 +348,10 @@ export default function (pi: ExtensionAPI) {
       name: id === "router" ? "Auto router" : `Auto router (${id})`,
       thinkingLevels: ["low", "medium", "high", "xhigh"],
       async route(request, ctx): Promise<Route> {
+        mergeBench();
+        const quota = quotaSnapshot();
         const config = loadConfig();
+        lastPlans = config.plans;
         const { tiers, vision } = config.routers.get(id) ?? { tiers: EMPTY_TIERS, vision: [] };
         const { classifiers } = config;
         // A router only reaches models of its own plan; a state or failed model of another plan is re-picked.
@@ -277,15 +370,27 @@ export default function (pi: ExtensionAPI) {
             (a, b) =>
               Math.abs(TIERS.indexOf(a) - TIERS.indexOf(tier)) - Math.abs(TIERS.indexOf(b) - TIERS.indexOf(tier)),
           );
+          const candidates: { model: Model; score: number }[] = [];
           for (const name of near) {
             for (const ref of tiers[name]) {
               const model = ref !== skip ? usable(ref) : undefined;
-              if (model) return model;
+              if (model) candidates.push({ model, score: scoreOf(quota[model.provider]) });
             }
           }
-          throw new Error(
-            `auto-router: no usable model in ${configPath()} auto/${id}; check /login, the model ids, and whether every model is benched after errors`,
-          );
+          if (!candidates.length) {
+            throw new Error(
+              `auto-router: no usable model in ${configPath()} auto/${id}; check /login, the model ids, and whether every model is benched after errors`,
+            );
+          }
+          // A plan at its cap would refuse the turn, but a stale reading must never block one, so an all-spent list still runs.
+          const roomy = candidates.filter((candidate) => !isSpent(quota[candidate.model.provider]));
+          const pool = roomy.length ? roomy : candidates;
+          // The configured order decides while a plan is healthy. Once it passes SOFT_AT the other plan gets the turn.
+          const healthy = pool.find(({ model }) => {
+            const used = utilization(quota[model.provider]);
+            return used === undefined || used < SOFT_AT;
+          });
+          return (healthy ?? pool.reduce((a, b) => (b.score < a.score ? b : a))).model;
         };
         const pickVision = (): Model | undefined =>
           [...vision, ...tiers.heavy, ...tiers.standard, ...tiers.light]
@@ -333,6 +438,13 @@ export default function (pi: ExtensionAPI) {
         return route(keep ?? pick(tier), tier);
       },
     });
+
+  pi.registerCommand("quota", {
+    description: "Show how much of each subscription's limit is already spent, per window",
+    handler: async (_args, ctx) => {
+      ctx.ui.notify(reportQuota(await refreshQuota()), "info");
+    },
+  });
 
   let ids: string[];
   // A broken file is reported on the next turn; startup must not fail on it.

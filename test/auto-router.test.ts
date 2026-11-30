@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { afterEach, mock } from "node:test";
+import { refreshQuota } from "../packages/quota/quota.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "auto-router-"));
 process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+process.env.PI_AUTO_ROUTER_STATE = join(dir, "state.json");
+process.env.PI_QUOTA_AUTH = join(dir, "no-auth.json");
 const { default: ext, benchFor, classifyTier, loadConfig } = await import("../extensions/auto-router.ts");
 
 type Def = {
@@ -15,12 +19,14 @@ type Def = {
 let def: Def;
 const defs: Record<string, Def> = {};
 const handlers: Record<string, (event: unknown) => void> = {};
+const commands: Record<string, { description: string; handler: (args: string, ctx: any) => Promise<void> }> = {};
 ext({
   registerVirtualModel: (d: Def) => {
     defs[d.id] = d;
     if (d.id === "router") def = d;
   },
   on: (event: string, handler: (event: unknown) => void) => (handlers[event] = handler),
+  registerCommand: (name: string, command: any) => (commands[name] = command),
 } as never);
 
 const REFS = [
@@ -303,10 +309,10 @@ test("loadConfig: a config path that cannot be read throws instead of silently u
 
 test("account refusals (plan or region) bench the model for hours, quota errors only for minutes", async () => {
   const hours = (ms: number) => ms / 3_600_000;
-  assert.equal(hours(benchFor("Codex error: The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.")), 6);
-  assert.equal(hours(benchFor("400: This Go model is hosted outside Europe and the United States.")), 6);
-  assert.equal(hours(benchFor("429 rate limit")), 0.5);
-  assert.equal(benchFor("400 bad request: context too long"), 0);
+  assert.equal(hours(benchFor("Codex error: The 'gpt-5.6-sol' model is not supported when using Codex with a ChatGPT account.").model), 6);
+  assert.equal(hours(benchFor("400: This Go model is hosted outside Europe and the United States.").model), 6);
+  assert.equal(hours(benchFor("429 rate limit").model), 0.5);
+  assert.equal(benchFor("400 bad request: context too long").model, 0);
   const { ctx } = makeCtx();
   handlers.turn_end({
     message: { role: "assistant", stopReason: "error", errorMessage: "model is not supported when using Codex", provider: "claude-bridge", model: "claude-sonnet-5-5" },
@@ -318,8 +324,8 @@ test("account refusals (plan or region) bench the model for hours, quota errors 
 });
 
 test("benchFor: 429 inside a longer number is not a rate limit", () => {
-  assert.equal(benchFor("400: context is 14290 tokens, limit 8192"), 0);
-  assert.equal(benchFor("HTTP 429: too many requests"), 30 * 60_000);
+  assert.equal(benchFor("400: context is 14290 tokens, limit 8192").model, 0);
+  assert.equal(benchFor("HTTP 429: too many requests").model, 30 * 60_000);
 });
 
 test("an image as the first message does not mark the session heavy", async () => {
@@ -494,6 +500,7 @@ test("every top-level block registers its own auto/<key> router, and an empty on
         if (d.id === "openai") openai = d;
       },
       on: () => {},
+      registerCommand: () => {},
     } as never);
     assert.deepEqual(registered, ["router", "anthropic", "openai"]);
     assert.deepEqual(loadConfig(config).routers.get("openai")?.tiers.light, []);
@@ -509,7 +516,7 @@ test("a broken config file does not stop startup: router and anthropic register,
   process.env.PI_AUTO_ROUTER_CONFIG = config;
   try {
     const registered: Def[] = [];
-    ext({ registerVirtualModel: (d: Def) => registered.push(d), on: () => {} } as never);
+    ext({ registerVirtualModel: (d: Def) => registered.push(d), on: () => {}, registerCommand: () => {} } as never);
     assert.deepEqual(registered.map((d) => d.id), ["router", "anthropic"]);
     await assert.rejects(registered[0].route(req({ reason: "user" }), makeCtx().ctx), /invalid/);
   } finally {
@@ -575,4 +582,258 @@ test("anthropic router: its own tier lists override the shared ones", async () =
 test("anthropic router: throws, naming itself, when the Claude provider has no credentials", async () => {
   const ctx = { modelRegistry: { ...makeCtx().ctx.modelRegistry, hasConfiguredAuth: () => false } };
   await assert.rejects(anthropic().route(req({ reason: "user" }), ctx), /no usable model in .*auto\/anthropic/);
+});
+
+test("plan windows: a spent monthly plan stays out for hours, a 5h plan for minutes", () => {
+  // A 5h window refills within the day, so retrying after 30 minutes is cheap. A monthly plan does not refill today.
+  // One call returns both durations, so a new error class cannot land in one list and miss the other.
+  assert.deepEqual(benchFor("usage limit reached", "month"), { model: 30 * 60_000, plan: 6 * 60 * 60_000 });
+  assert.equal(benchFor("usage limit reached", "5h").plan, 30 * 60_000);
+  assert.equal(benchFor("usage limit reached", "day").plan, 2 * 60 * 60_000);
+  // Only a spent plan benches the whole provider; a plain 429 or a crash benches the model alone.
+  assert.equal(benchFor("429 rate limit", "month").plan, 0);
+  assert.equal(benchFor("fetch failed", "month").plan, 0);
+});
+
+test("a spent monthly plan is skipped for hours, so the run continues on the other plan", async () => {
+  const config = join(dir, "monthly.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      plans: { "opencode-go": "month" },
+      router: { tiers: { standard: ["opencode-go/kimi-k3.1-pro", "claude-bridge/claude-sonnet-5-5"] } },
+    }),
+  );
+  process.env.PI_AUTO_ROUTER_CONFIG = config;
+  try {
+    const ctx = makeCtx().ctx;
+    assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "kimi-k3.1-pro");
+    // A real turn routes before it ends, so the window is known by the time the error arrives.
+    handlers.turn_end({
+      message: {
+        role: "assistant",
+        stopReason: "error",
+        errorMessage: "usage limit reached",
+        provider: "opencode-go",
+        model: "kimi-k3.1-pro",
+      },
+    });
+    const spent = JSON.parse(readFileSync(process.env.PI_AUTO_ROUTER_STATE!, "utf8"));
+    assert.ok(spent["opencode-go"] > 0, "the bench is written to disk");
+    assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-5");
+    now += 5 * 60 * 60_000;
+    assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-5");
+    now += 2 * 60 * 60_000;
+    assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "kimi-k3.1-pro");
+  } finally {
+    process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+  }
+});
+
+test("a bench survives a Pi restart", () => {
+  // A restart forgets the in-memory map, so a spent monthly plan would be tried again and waste a turn.
+  const config = join(dir, "restart-config.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      plans: { "opencode-go": "month" },
+      router: { tiers: { standard: ["opencode-go/kimi-k3.1-pro", "claude-bridge/claude-sonnet-5-5"] } },
+    }),
+  );
+  const state = join(dir, "restart-state.json");
+  writeFileSync(state, JSON.stringify({ "opencode-go": 4102444800000 }));
+  const probe = join(dir, "restart-probe.ts");
+  const extension = join(import.meta.dirname, "..", "extensions", "auto-router.ts");
+  writeFileSync(
+    probe,
+    [
+      `const m = await import(${JSON.stringify(extension)});`,
+      `const defs: Record<string, any> = {};`,
+      `m.default({ registerVirtualModel: (d: any) => (defs[d.id] = d), on: () => {}, registerCommand: () => {} });`,
+      `const refs = ["opencode-go/kimi-k3.1-pro", "claude-bridge/claude-sonnet-5-5"];`,
+      `const models: Record<string, any> = Object.fromEntries(`,
+      `  refs.map((ref) => [ref, { provider: ref.split("/")[0], id: ref.slice(ref.indexOf("/") + 1), input: ["text"] }]),`,
+      `);`,
+      `const ctx = { modelRegistry: {`,
+      `  find: (p: string, i: string) => models[p + "/" + i],`,
+      `  hasConfiguredAuth: () => true,`,
+      `  getProviderAuthStatus: () => ({ configured: false }),`,
+      `  findOfType: () => undefined,`,
+      `  classify: async () => ({ stopReason: "stop", answers: {} }),`,
+      `} };`,
+      `const r = await defs.router.route(`,
+      `  { thinkingLevel: "medium", reason: "user", messages: [{ role: "user", content: "hi" }] },`,
+      `  ctx,`,
+      `);`,
+      `console.log(r.model.provider + "/" + r.model.id);`,
+    ].join("\n"),
+  );
+  const out = execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", probe], {
+    env: { ...process.env, PI_AUTO_ROUTER_CONFIG: config, PI_AUTO_ROUTER_STATE: state },
+    encoding: "utf8",
+  });
+  assert.equal(out.trim(), "claude-bridge/claude-sonnet-5-5");
+});
+
+test("plans: bad values are rejected with the provider named", () => {
+  const bad = join(dir, "bad-plans.json");
+  for (const [plans, pattern] of [
+    [{ "opencode-go": "monthly" }, /plans\.opencode-go must be one of 5h, day, month/],
+    [{ "opencode-go": 30 }, /plans\.opencode-go must be one of/],
+    [[], /plans must be an object/],
+    ["month", /plans must be an object/],
+  ] as const) {
+    writeFileSync(bad, JSON.stringify({ plans }));
+    assert.throws(() => loadConfig(bad), pattern);
+  }
+  const ok = join(dir, "ok-plans.json");
+  writeFileSync(ok, JSON.stringify({ plans: { "opencode-go": "month", "claude-bridge": "5h" } }));
+  assert.deepEqual([...loadConfig(ok).plans], [["opencode-go", "month"], ["claude-bridge", "5h"]]);
+});
+
+// These three tests use providers no other test touches, so a bench left by another test cannot change the answer.
+models["probe-fast/fast-1"] = { provider: "probe-fast", id: "fast-1", input: ["text"] };
+models["probe-slow/slow-1"] = { provider: "probe-slow", id: "slow-1", input: ["text"] };
+const probeConfig = (path: string) => {
+  writeFileSync(
+    path,
+    JSON.stringify({ router: { tiers: { standard: ["probe-fast/fast-1", "probe-slow/slow-1"] } } }),
+  );
+  return path;
+};
+const withEnv = async (name: string, value: string, body: () => Promise<void>) => {
+  const before = process.env[name];
+  process.env[name] = value;
+  try {
+    await body();
+  } finally {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  }
+};
+
+test("a state file that cannot be read does not fail a turn", async () => {
+  const asDirectory = join(dir, "state-as-directory");
+  mkdirSync(asDirectory, { recursive: true });
+  await withEnv("PI_AUTO_ROUTER_CONFIG", probeConfig(join(dir, "probe-a.json")), async () => {
+    await withEnv("PI_AUTO_ROUTER_STATE", asDirectory, async () => {
+      const r = await def.route(req({ reason: "user" }), makeCtx().ctx);
+      assert.equal(r.model.id, "fast-1");
+    });
+  });
+});
+
+test("a corrupt state file does not fail a turn", async () => {
+  const corrupt = join(dir, "corrupt-state.json");
+  writeFileSync(corrupt, "{ half a file");
+  await withEnv("PI_AUTO_ROUTER_CONFIG", probeConfig(join(dir, "probe-b.json")), async () => {
+    await withEnv("PI_AUTO_ROUTER_STATE", corrupt, async () => {
+      const r = await def.route(req({ reason: "user" }), makeCtx().ctx);
+      assert.equal(r.model.id, "fast-1");
+    });
+  });
+});
+
+test("a bench written by another process is picked up on the next turn", async () => {
+  const shared = join(dir, "shared-state.json");
+  writeFileSync(shared, "{}");
+  await withEnv("PI_AUTO_ROUTER_CONFIG", probeConfig(join(dir, "probe-c.json")), async () => {
+    await withEnv("PI_AUTO_ROUTER_STATE", shared, async () => {
+      const ctx = makeCtx().ctx;
+      assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "fast-1");
+      // A subagent benches the whole plan of one provider while this process is running.
+      writeFileSync(shared, JSON.stringify({ "probe-fast": now + 30 * 60_000 }));
+      assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "slow-1");
+    });
+  });
+});
+
+const claudeUsage = (percent: number) => ({
+  five_hour: { utilization: percent, resets_at: "2026-11-30T12:40:33.000Z" },
+  seven_day: { utilization: 10, resets_at: null },
+});
+const goUsage = (percent: number) => ({
+  usage: {
+    rolling: { percent, resetsAt: "2026-11-30T12:40:33.000Z" },
+    weekly: { percent, resetsAt: null },
+    monthly: { percent, resetsAt: "2026-12-20T04:25:04.000Z" },
+  },
+});
+
+const withFetch = async (claudePercent: number, goPercent: number, body: () => Promise<void>) => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    const windows = String(input).includes("anthropic") ? claudeUsage(claudePercent) : goUsage(goPercent);
+    return new Response(JSON.stringify(windows), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  try {
+    await body();
+  } finally {
+    globalThis.fetch = original;
+  }
+};
+
+// Every quota reading is a fixture for these tests, so the network is never touched.
+const withQuota = async (claudePercent: number, goPercent: number, body: () => Promise<void>) => {
+  now += 12 * 60 * 60_000; // let a bench left by an earlier test expire
+  const auth = join(dir, `auth-${claudePercent}-${goPercent}.json`);
+  writeFileSync(auth, JSON.stringify({ anthropic: { access: "token" }, "opencode-go": { key: "key" } }));
+  const state = join(dir, `qstate-${claudePercent}-${goPercent}.json`);
+  writeFileSync(state, "{}");
+  await withEnv("PI_QUOTA_AUTH", auth, async () => {
+    await withEnv("PI_AUTO_ROUTER_STATE", state, async () => {
+      await withFetch(claudePercent, goPercent, async () => {
+        await refreshQuota();
+        await body();
+      });
+    });
+  });
+};
+const quotaPick = () => def.route(req({ reason: "user" }), makeCtx().ctx).then((r) => r.model.id);
+
+test("a plan at its cap is skipped before the turn is wasted on it", async () => {
+  await withQuota(96, 10, async () => assert.equal(await quotaPick(), "kimi-k3.1-pro"));
+});
+
+test("a plan past the soft line hands the turn to the other plan", async () => {
+  await withQuota(90, 10, async () => assert.equal(await quotaPick(), "kimi-k3.1-pro"));
+});
+
+test("at exactly the soft line the other plan takes the turn", async () => {
+  await withQuota(85, 10, async () => assert.equal(await quotaPick(), "kimi-k3.1-pro"));
+});
+
+test("one step below the soft line keeps the configured order", async () => {
+  await withQuota(84.99, 10, async () => assert.equal(await quotaPick(), "claude-sonnet-5-5"));
+});
+
+test("while both plans are healthy the configured order still decides", async () => {
+  await withQuota(40, 10, async () => assert.equal(await quotaPick(), "claude-sonnet-5-5"));
+});
+
+test("when every plan is at its cap the turn still runs, on the plan with more room", async () => {
+  await withQuota(99, 97, async () => assert.equal(await quotaPick(), "kimi-k3.1-pro"));
+});
+
+test("an unreadable plan is not pushed behind a healthy one", async () => {
+  // Claude's token is expired, so its usage is unknown: the configured order must survive.
+  now += 12 * 60 * 60_000;
+  const auth = join(dir, "expired-auth.json");
+  writeFileSync(auth, JSON.stringify({ anthropic: { access: "token", expires: 1 }, "opencode-go": { key: "key" } }));
+  await withEnv("PI_QUOTA_AUTH", auth, async () => {
+    await withFetch(0, 5, async () => {
+      await refreshQuota();
+      assert.equal(await quotaPick(), "claude-sonnet-5-5");
+    });
+  });
+});
+
+test("/quota reports every plan it can read", async () => {
+  await withQuota(96, 42, async () => {
+    const notices: string[] = [];
+    await commands.quota.handler("", { ui: { notify: (message: string) => notices.push(message) } });
+    assert.equal(notices.length, 1);
+    assert.match(notices[0], /Claude: 5h 96%/);
+    assert.match(notices[0], /OpenCode Go: 5h 42%/);
+  });
 });

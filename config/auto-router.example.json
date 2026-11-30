@@ -1,31 +1,68 @@
 {
+  "plans": {
+    "claude-bridge": "5h",
+    "opencode-go": "month",
+    "openai-codex": "5h"
+  },
   "router": {
     "tiers": {
-      "light": ["opencode-go/glm-5.3-flash", "claude-bridge/claude-haiku-5-5"],
-      "standard": ["opencode-go/glm-5.3", "claude-bridge/claude-sonnet-5-5"],
-      "heavy": ["claude-bridge/claude-opus-5-5", "opencode-go/kimi-k3.1-pro"]
+      "light": [
+        "claude-bridge/claude-haiku-5-5",
+        "opencode-go/glm-5.3-flash"
+      ],
+      "standard": [
+        "claude-bridge/claude-sonnet-5-5",
+        "opencode-go/glm-5.3",
+        "opencode-go/kimi-k3.1-pro"
+      ],
+      "heavy": [
+        "claude-bridge/claude-opus-5-5",
+        "opencode-go/kimi-k3.1-pro",
+        "opencode-go/glm-5.3"
+      ]
     },
-    "vision": ["opencode-go/kimi-k3.1-pro", "opencode-go/glm-5.3-flash", "claude-bridge/claude-sonnet-5-5"]
+    "vision": [
+      "claude-bridge/claude-sonnet-5-5",
+      "opencode-go/kimi-k3.1-pro"
+    ]
   },
   "anthropic": {
     "tiers": {
-      "light": ["claude-bridge/claude-haiku-5-5"],
-      "standard": ["claude-bridge/claude-sonnet-5-5"],
-      "heavy": ["claude-bridge/claude-opus-5-5"]
+      "light": [
+        "claude-bridge/claude-haiku-5-5"
+      ],
+      "standard": [
+        "claude-bridge/claude-sonnet-5-5"
+      ],
+      "heavy": [
+        "claude-bridge/claude-opus-5-5"
+      ]
     }
   },
   "openai": {
     "tiers": {
-      "light": ["openai-codex/gpt-6-luna"],
-      "standard": ["openai-codex/gpt-6.1-terra"],
-      "heavy": ["openai-codex/gpt-6.1-sol"]
+      "light": [
+        "openai-codex/gpt-6-luna"
+      ],
+      "standard": [
+        "openai-codex/gpt-6.1-terra"
+      ],
+      "heavy": [
+        "openai-codex/gpt-6.1-sol"
+      ]
     }
   },
   "opencode": {
     "tiers": {
-      "light": ["opencode-go/glm-5.3-flash"],
-      "standard": ["opencode-go/glm-5.3"],
-      "heavy": ["opencode-go/kimi-k3.1-pro"]
+      "light": [
+        "opencode-go/glm-5.3-flash"
+      ],
+      "standard": [
+        "opencode-go/glm-5.3"
+      ],
+      "heavy": [
+        "opencode-go/kimi-k3.1-pro"
+      ]
     }
   }
 }

@@ -1005,6 +1005,16 @@ test("run_pr_tests.sh refuses to fall back to the local compose stack when K3S_S
   assert.equal(existsSync(join(root, "reports", "reviews", ".tests.lock")), false);
 });
 
+test("run_pr_tests.sh uses the k3s host that .pipeline-env provides instead of stopping at the guard", async () => {
+  const { run, root } = testRunner();
+  writeFileSync(join(root, "reports", "reviews", "tools", ".pipeline-env"), "export K3S_SSH=root@node\n");
+  const sshDir = mkdtempSync(join(tmpdir(), "fake-ssh-"));
+  writeFileSync(join(sshDir, "ssh"), "#!/bin/sh\nexit 9\n", { mode: 0o755 });
+  const result = await run({ REVIEW_ENV: "", PATH: `${sshDir}:${process.env.PATH}` });
+  assert.notEqual(result.code, 2, result.stderr);
+  assert.doesNotMatch(result.stderr, /K3S_SSH trống/);
+});
+
 test("run_pr_tests.sh stops with a message when the lock path is taken by something that is not its link, instead of spinning forever", async () => {
   const { run, lock, log } = testRunner();
   writeFileSync(lock, "");

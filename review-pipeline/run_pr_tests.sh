@@ -19,7 +19,7 @@ cd "$REPO"
 # No silent fallback to the shared local stack: a run whose .pipeline-env lost K3S_SSH (or was overwritten by another session) used to
 # start the compose databases on this machine, and they stayed up for days after the run. Local is now a deliberate debug choice, so it has to say so.
 [ -n "${K3S_SSH:-}" ] || [ "${REVIEW_ENV:-}" = local ] || {
-  echo "ABORT: K3S_SSH trống nên không biết chạy test ở đâu: nạp reports/reviews/tools/.pipeline-env (K3S_SSH=<user>@<node>) để chạy trên k3s, hoặc đặt REVIEW_ENV=local để chủ động chạy trên compose của máy này" >&2
+  echo "ABORT: K3S_SSH trống nên không biết chạy test ở đâu: đặt \"k3sHost\": \"<user>@<node>\" trong pipeline.json rồi chạy lại /review-pr (file .pipeline-env chỉ có K3S_SSH khi pipeline.json có k3sHost, nên nạp lại file đang thiếu dòng đó thì không thay đổi gì), hoặc đặt REVIEW_ENV=local để chủ động chạy trên compose của máy này" >&2
   exit 2
 }
 if [ "${REVIEW_ENV:-$([ -n "${K3S_SSH:-}" ] && echo k3s || echo local)}" = k3s ]; then

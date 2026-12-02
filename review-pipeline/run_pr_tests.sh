@@ -16,6 +16,12 @@ cd "$REPO"
 # REVIEW_ENV=k3s (the default once pipeline.json names a "k3sHost") runs the tests in a pod of their own on the k3s node: its own databases,
 # no shared lock, nothing left behind (see k3s/rv_k3s.sh). REVIEW_ENV=local keeps the compose stack on this machine, shared and one run at a time.
 [ -n "${K3S_SSH:-}" ] || { [ ! -f "$T/.pipeline-env" ] || K3S_SSH=$(. "$T/.pipeline-env" >/dev/null 2>&1; printf %s "${K3S_SSH:-}"); export K3S_SSH; }  # read in a subshell: the file also sets REPO, which this script uses for the checkout path
+# No silent fallback to the shared local stack: a run whose .pipeline-env lost K3S_SSH (or was overwritten by another session) used to
+# start the compose databases on this machine, and they stayed up for days after the run. Local is now a deliberate debug choice, so it has to say so.
+[ -n "${K3S_SSH:-}" ] || [ "${REVIEW_ENV:-}" = local ] || {
+  echo "ABORT: K3S_SSH trống nên không biết chạy test ở đâu: nạp reports/reviews/tools/.pipeline-env (K3S_SSH=<user>@<node>) để chạy trên k3s, hoặc đặt REVIEW_ENV=local để chủ động chạy trên compose của máy này" >&2
+  exit 2
+}
 if [ "${REVIEW_ENV:-$([ -n "${K3S_SSH:-}" ] && echo k3s || echo local)}" = k3s ]; then
   [ -z "${EXTRA_DOCKER_ARGS:-}" ] || echo "cảnh báo: EXTRA_DOCKER_ARGS không dùng với k3s, cả worktree đã được chép lên pod" >&2
   N=$(printf '%s' "$PR" | grep -oE '[0-9]+$' | tail -1)

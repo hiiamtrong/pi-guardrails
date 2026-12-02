@@ -974,7 +974,7 @@ function testRunner() {
   const lock = join(f.root, "reports", "reviews", ".tests.lock");
   const run = (extraEnv: Record<string, string> = {}, cwd = f.root, path = script) =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn("sh", [path, wt, "tests/x.py"], { cwd, env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, ...extraEnv } });
+      const child = spawn("sh", [path, wt, "tests/x.py"], { cwd, env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, REVIEW_ENV: "local", ...extraEnv } });
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (d) => (stdout += d));
@@ -994,6 +994,15 @@ test("run_pr_tests.sh runs the tests under compose.review.yaml, which mounts the
   assert.match(yaml, /volumes: !override\n\s+- \.:\/usr\/src\/app\/:ro\n\s+- \/usr\/src\/app\/\.venv\n/);
   assert.match(yaml, /tmpfs:\n\s+- \/tmp\n/);
   assert.doesNotMatch(yaml, /tmp:\/tmp|:\/usr\/src\/app\/\s*$/m);
+});
+
+test("run_pr_tests.sh refuses to fall back to the local compose stack when K3S_SSH is missing", async () => {
+  const { run, log, root } = testRunner();
+  const result = await run({ REVIEW_ENV: "" });
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stderr, /K3S_SSH trống nên không biết chạy test ở đâu/);
+  assert.equal(existsSync(log), false);
+  assert.equal(existsSync(join(root, "reports", "reviews", ".tests.lock")), false);
 });
 
 test("run_pr_tests.sh stops with a message when the lock path is taken by something that is not its link, instead of spinning forever", async () => {

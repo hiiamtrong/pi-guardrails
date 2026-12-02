@@ -2,6 +2,20 @@
 # shortcut: the settings below mirror tests/services.py `_service_environ` (all services on localhost); change them together.
 set -eu
 cd /usr/src/app
+# The dind sidecar takes a few seconds to listen; tests/services.py asks docker for its version before anything else.
+python - <<'PY'
+import socket
+import time
+
+for _ in range(120):
+    try:
+        socket.create_connection(('127.0.0.1', 2375), 2).close()
+        break
+    except OSError:
+        time.sleep(1)
+else:
+    raise SystemExit('dind did not come up')
+PY
 # The PR's code arrives as sources only (tar drops __pycache__); compile it while the databases come up instead of letting the first pytest do it serially.
 python -m compileall -q -j 0 -o 0 swag libs tests >/dev/null 2>&1 &
 COMPILE=$!

@@ -10,7 +10,7 @@ metadata:
     rv/repo: __REPO__
     rv/pr: "__PR__"
     rv/schema: "__SCHEMA__"
-    rv/net: none
+    rv/net: internet
 spec:
   priorityClassName: review-env
   automountServiceAccountToken: false
@@ -49,6 +49,17 @@ spec:
       resources:
         requests: { cpu: 50m, memory: 32Mi }
         limits: { memory: 384Mi }
+    - name: dind
+      image: docker:27.3-dind
+      securityContext:
+        privileged: true
+      env:
+        - { name: DOCKER_TLS_CERTDIR, value: "" }
+      volumeMounts:
+        - { name: dockerdata, mountPath: /var/lib/docker }
+      resources:
+        requests: { cpu: 100m, memory: 128Mi }
+        limits: { memory: 1Gi }
     - name: runner
       image: __IMAGE__
       imagePullPolicy: Never
@@ -59,6 +70,8 @@ spec:
         - { name: SWAG_RUNNING_IN_TESTS, value: "1" }
         - { name: PYTHONOPTIMIZE, value: "0" }
         - { name: PYTHONPATH, value: /usr/src/app }
+        - { name: DOCKER_HOST, value: "tcp://127.0.0.1:2375" }
+        - { name: TESTCONTAINERS_RYUK_DISABLED, value: "false" }
       securityContext:
         allowPrivilegeEscalation: false
         capabilities:
@@ -69,3 +82,4 @@ spec:
   volumes:
     - { name: pgdata, emptyDir: {} }
     - { name: mongodata, emptyDir: {} }
+    - { name: dockerdata, emptyDir: {} }

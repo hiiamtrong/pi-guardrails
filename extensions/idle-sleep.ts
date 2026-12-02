@@ -8,16 +8,16 @@ type ExtensionAPI = {
   on: (event: string, handler: (event: any, ctx: any) => unknown) => void;
 };
 
-export type ChildProcess = { pid: number; ppid: number; cpu: number; command: string };
+export type ChildProcess = { pid: number; ppid: number; command: string };
 
-// The command is the last column of `ps -axo pid=,ppid=,pcpu=,command=` and keeps its spaces, so the three numeric fields are split off
-// and the rest of the line is the command.
+// The command is the last column of `ps -axo pid=,ppid=,command=` and keeps its spaces, so the two numeric fields are split off and the
+// rest of the line is the command.
 export function parseChildProcesses(output: string): ChildProcess[] {
   const rows: ChildProcess[] = [];
   for (const line of output.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(.+)$/.exec(line);
+    const match = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
     if (!match) continue;
-    rows.push({ pid: Number(match[1]), ppid: Number(match[2]), cpu: Number(match[3]), command: match[4] });
+    rows.push({ pid: Number(match[1]), ppid: Number(match[2]), command: match[3] });
   }
   return rows;
 }
@@ -42,7 +42,9 @@ export function pickReclaimable(rows: ChildProcess[], parentPid: number): ChildP
 }
 
 export default function (pi: ExtensionAPI) {
-  const minutes = Number(process.env.PI_IDLE_SLEEP_MINUTES ?? 30);
+  // An empty value means the setting is absent, not that the extension is off: `0` is how you turn it off.
+  const raw = process.env.PI_IDLE_SLEEP_MINUTES?.trim();
+  const minutes = raw ? Number(raw) : 30;
   if (!Number.isFinite(minutes) || minutes <= 0) return;
 
   const idleAfterMs = minutes * 60_000;
@@ -51,7 +53,7 @@ export default function (pi: ExtensionAPI) {
   let ctx: any;
 
   const release = () =>
-    execFile("/bin/ps", ["-axo", "pid=,ppid=,pcpu=,command="], (error, stdout) => {
+    execFile("/bin/ps", ["-axo", "pid=,ppid=,command="], (error, stdout) => {
       if (error) return; // ps failing must never take the session down with it
       const victims = pickReclaimable(parseChildProcesses(stdout), process.pid);
       if (victims.length === 0) return;

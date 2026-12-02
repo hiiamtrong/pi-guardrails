@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync } from "node:fs";
+import { mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,25 +8,42 @@ import test from "node:test";
 const mod = await import("../extensions/idle-sleep.ts?test=idle-sleep");
 const { parseChildProcesses, reclaimable, pickReclaimable, default: idleSleep } = mod;
 
-// Columns as `/bin/ps -axo pid=,ppid=,pcpu=,command=` prints them, including the leading spaces the format pads with.
+// Columns as `/bin/ps -axo pid=,ppid=,command=` prints them, including the leading spaces the format pads with.
 const psOutput = [
-  "   12  1  0.0 /Users/me/.pi/agent/git/github.com/hiiamtrong/pi-claude-bridge/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude --output-format stream-json",
-  "   13  1  0.1 node /Users/me/.nvm/versions/node/v24.15.0/bin/pyright-langserver --stdio",
-  "   14  1 54.1 node /Users/me/.nvm/versions/node/v24.15.0/bin/pyright-langserver --stdio",
-  "   15  1  0.0 /bin/sh -c which gopls",
-  "   16  2  0.0 node /Users/me/.pi/agent/npm/node_modules/pi-mcp-adapter/dist/index.js",
-  "   17  2  0.0 sleep 30",
+  "   12  1 /Users/me/.pi/agent/git/github.com/hiiamtrong/pi-claude-bridge/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude --output-format stream-json",
+  "   13  1 node /Users/me/.nvm/versions/node/v24.15.0/bin/pyright-langserver --stdio",
+  "   14  1 node /Users/me/.nvm/versions/node/v24.15.0/bin/pyright-langserver --stdio",
+  "   15  1 /bin/sh -c which gopls",
+  "   16  2 node /Users/me/.pi/agent/npm/node_modules/pi-mcp-adapter/dist/index.js",
+  "   17  2 sleep 30",
 ].join("\n");
+
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A real child, named like a language server so the allowlist matches it, is what the timer has to kill. It is a symlink to /bin/sleep:
+// a copy loses the code signature it is killed for on Apple silicon, which would look like the timer working.
+function startHelper(name = "pyright-langserver") {
+  const dir = mkdtempSync(join(tmpdir(), "idle-sleep-"));
+  const helperPath = join(dir, name);
+  symlinkSync("/bin/sleep", helperPath);
+  const child = spawn(helperPath, ["30"], { stdio: "ignore" });
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+    child.on("exit", (code, signal) => resolve({ code, signal })),
+  );
+  return { child, exited };
+}
+
+function load(env: string) {
+  process.env.PI_IDLE_SLEEP_MINUTES = env;
+  const handlers: Record<string, (event: any, ctx?: any) => unknown> = {};
+  idleSleep({ on: (event: string, handler: any) => (handlers[event] = handler) });
+  return handlers;
+}
 
 test("parseChildProcesses reads the ps columns and keeps the spaces inside the command", () => {
   const rows = parseChildProcesses(psOutput);
   assert.equal(rows.length, 6);
-  assert.deepEqual(rows[1], {
-    pid: 13,
-    ppid: 1,
-    cpu: 0.1,
-    command: "node /Users/me/.nvm/versions/node/v24.15.0/bin/pyright-langserver --stdio",
-  });
+  assert.deepEqual(rows[1], { pid: 13, ppid: 1, command: "node /Users/me/.nvm/versions/node/v24.15.0/bin/pyright-langserver --stdio" });
   assert.deepEqual(parseChildProcesses("   not a ps row\n"), []);
 });
 
@@ -46,26 +63,14 @@ test("pickReclaimable keeps only this session's own helpers", () => {
   assert.deepEqual(pickReclaimable(rows, 99), []);
 });
 
-// A real child, named like a language server so the allowlist matches it, is what the timer has to kill.
 test("an idle session stops its helpers and leaves everything else running", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "idle-sleep-"));
-  const server = join(dir, "pyright-langserver");
-  copyFileSync("/bin/sleep", server);
-  chmodSync(server, 0o755);
-
-  const helper = spawn(server, ["30"], { stdio: "ignore" });
+  const helper = startHelper();
   const bystander = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
-  const exited = new Promise((resolve) => helper.on("exit", resolve));
 
-  process.env.PI_IDLE_SLEEP_MINUTES = "0.001"; // a fraction is accepted: the reader parses the value with Number(), not parseInt
-  const handlers: Record<string, (event: any, ctx?: any) => unknown> = {};
-  idleSleep({ on: (event: string, handler: any) => (handlers[event] = handler) });
-
+  const handlers = load("0.001"); // a fraction is accepted: the reader parses the value with Number(), not parseInt
   const notes: string[] = [];
-  const started = Date.now();
   handlers.session_start({}, { ui: { notify: (message: string) => notes.push(message) } });
-  assert.equal(await exited, null, "the helper should be stopped by the idle timer");
-  assert.ok(Date.now() - started < 5_000, "the timer fired in time");
+  assert.equal((await helper.exited).signal, "SIGTERM", "the helper is stopped by the idle timer");
   assert.match(notes.at(-1) ?? "", /released 1 helper/);
   assert.equal(bystander.exitCode, null, "a child that is not a helper keeps running");
 
@@ -74,10 +79,31 @@ test("an idle session stops its helpers and leaves everything else running", asy
   delete process.env.PI_IDLE_SLEEP_MINUTES;
 });
 
+// Without the re-arm, the deadline set at session_start fires during a turn and kills the language server the turn is using.
+test("work in flight pushes the deadline out instead of letting it fire mid-turn", async () => {
+  const helper = startHelper();
+  const handlers = load("0.05");
+  handlers.session_start({}, { ui: { notify: () => {} } });
+
+  await wait(2_000);
+  handlers.tool_call({});
+  await wait(1_500);
+  assert.equal(helper.child.exitCode, null, "the timer must not fire while the session is working");
+
+  assert.equal((await helper.exited).signal, "SIGTERM", "the helper is stopped once the work stops");
+  handlers.session_shutdown();
+  delete process.env.PI_IDLE_SLEEP_MINUTES;
+});
+
+test("an empty PI_IDLE_SLEEP_MINUTES means the default, not off", () => {
+  const handlers = load("");
+  assert.ok(handlers.session_start, "the extension still arms its timer");
+  handlers.session_shutdown();
+  delete process.env.PI_IDLE_SLEEP_MINUTES;
+});
+
 test("PI_IDLE_SLEEP_MINUTES=0 turns the extension off instead of arming a timer at once", () => {
-  process.env.PI_IDLE_SLEEP_MINUTES = "0";
-  const handlers: Record<string, unknown> = {};
-  idleSleep({ on: (event: string) => (handlers[event] = true) });
+  const handlers = load("0");
   assert.deepEqual(handlers, {});
   delete process.env.PI_IDLE_SLEEP_MINUTES;
 });

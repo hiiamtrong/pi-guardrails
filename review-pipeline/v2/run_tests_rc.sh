@@ -8,7 +8,7 @@
 [ -n "${RV:-}" ] || { f="$(dirname "$0")/../.pipeline-env"; [ ! -f "$f" ] || . "$f"; }  # run by hand: the /review-pr extension wrote the environment next to the tools
 RV=${RV:?set RV}
 [ -f "${HANDBOOK:-}" ] || { echo "ABORT: set RV, HANDBOOK and REVIEWER (the /review-pr extension does)" >&2; exit 2; }
-export DOCKER_HOST=${DOCKER_HOST:-unix://$HOME/.colima/default/docker.sock}
+export DOCKER_HOST=${DOCKER_HOST:-unix://$HOME/.kiri/run/docker.sock}
 # The arguments go through sh -c "... $*", which splits words: -k "a or b" would become -k a or b and pytest would exit 4.
 for arg in "${@:2}"; do
   case "$arg" in *[[:space:]]*) echo "ABORT: argument with spaces ($arg): the wrapper splits words, use a one-word -k or node ids" >&2; exit 2;; esac

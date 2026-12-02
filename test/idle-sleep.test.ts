@@ -22,9 +22,9 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // A real child, named like a language server so the allowlist matches it, is what the timer has to kill. It is a symlink to /bin/sleep:
 // a copy loses the code signature it is killed for on Apple silicon, which would look like the timer working.
-function startHelper(name = "pyright-langserver") {
+function startHelper() {
   const dir = mkdtempSync(join(tmpdir(), "idle-sleep-"));
-  const helperPath = join(dir, name);
+  const helperPath = join(dir, "pyright-langserver");
   symlinkSync("/bin/sleep", helperPath);
   const child = spawn(helperPath, ["30"], { stdio: "ignore" });
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
@@ -97,6 +97,13 @@ test("work in flight pushes the deadline out instead of letting it fire mid-turn
 
 test("an empty PI_IDLE_SLEEP_MINUTES means the default, not off", () => {
   const handlers = load("");
+  assert.ok(handlers.session_start, "the extension still arms its timer");
+  handlers.session_shutdown();
+  delete process.env.PI_IDLE_SLEEP_MINUTES;
+});
+
+test("a value that is not a number falls back to the default instead of turning the extension off", () => {
+  const handlers = load("30m");
   assert.ok(handlers.session_start, "the extension still arms its timer");
   handlers.session_shutdown();
   delete process.env.PI_IDLE_SLEEP_MINUTES;

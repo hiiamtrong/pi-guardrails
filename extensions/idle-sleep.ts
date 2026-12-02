@@ -42,10 +42,11 @@ export function pickReclaimable(rows: ChildProcess[], parentPid: number): ChildP
 }
 
 export default function (pi: ExtensionAPI) {
-  // An empty value means the setting is absent, not that the extension is off: `0` is how you turn it off.
+  // An empty or unreadable value means the setting is absent, not that the extension is off: `0` is how you turn it off.
   const raw = process.env.PI_IDLE_SLEEP_MINUTES?.trim();
-  const minutes = raw ? Number(raw) : 30;
-  if (!Number.isFinite(minutes) || minutes <= 0) return;
+  const parsed = raw ? Number(raw) : 30;
+  const minutes = Number.isFinite(parsed) ? parsed : 30;
+  if (minutes <= 0) return;
 
   const idleAfterMs = minutes * 60_000;
   const killAfterMs = 5_000;

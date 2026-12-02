@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -669,13 +670,13 @@ class InlineGate(unittest.TestCase):
             self.cd.check_inline(text, body)
         return out.getvalue()
 
-    def gate_event(self, text, body, event):
+    def gate_event(self, text, body, event, required=False):
         import contextlib
         import io
         self.cd.results.clear()
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            self.cd.check_inline(text, body, event)
+            self.cd.check_inline(text, body, event, required)
         return out.getvalue()
 
     def points(self, five):
@@ -726,6 +727,71 @@ class InlineGate(unittest.TestCase):
         bad = self.BLOCK.replace('### 1. `app/mod.py` L12 (RIGHT)', '### 1. app/mod.py line 12')
         body = self.points('No')
         self.assertIn('FAIL   inline-form', self.gate(body + '\n\n' + bad, body))
+
+    WAIVER = '**Không inline vì:** the lines are already commented by Joel.\n'
+
+    def test_a_required_template_fails_a_request_changes_with_no_inline_comment(self):
+        body = self.points('Yes. The sentinel.')
+        out = self.gate_event(body, body, 'REQUEST_CHANGES', required=True)
+        self.assertIn('FAIL   inline', out)
+        self.assertNotIn('MANUAL', out)
+
+    def test_a_required_template_fails_a_yes_even_when_the_event_is_not_request_changes(self):
+        body = self.points('Yes. The sentinel.')
+        self.assertIn('FAIL   inline', self.gate_event(body, body, 'COMMENT', required=True))
+
+    def test_a_required_template_with_a_block_passes(self):
+        body = self.points('Yes. The sentinel.')
+        self.assertIn('PASS   inline', self.gate_event(body + '\n\n' + self.BLOCK, body, 'REQUEST_CHANGES', required=True))
+
+    def test_a_required_template_with_nothing_to_anchor_passes(self):
+        body = self.points('No')
+        self.assertIn('PASS   inline', self.gate_event(body, body, 'APPROVE', required=True))
+
+    def test_a_filled_waiver_turns_the_fail_into_a_manual_that_shows_the_reason(self):
+        body = self.points('Yes. The sentinel.')
+        out = self.gate_event(body + '\n\n' + self.WAIVER, body, 'REQUEST_CHANGES', required=True)
+        self.assertNotIn('FAIL', out)
+        self.assertIn('already commented by Joel', out)
+
+    def test_the_waiver_placeholder_from_the_template_is_not_a_waiver(self):
+        body = self.points('Yes. The sentinel.')
+        text = body + '\n\n**Không inline vì:** <lý do, chỉ khi không có khối nào>\n'
+        self.assertIn('FAIL   inline', self.gate_event(text, body, 'REQUEST_CHANGES', required=True))
+
+    def test_a_required_template_fails_a_cited_line_with_no_block_even_for_an_approve(self):
+        body = self.points('No') + '\nSee `app/mod.py:12`.'
+        self.assertIn('FAIL   inline', self.gate_event(body, body, 'APPROVE', required=True))
+
+    def test_a_required_template_catches_a_cited_line_in_a_doc_or_config_file(self):
+        for cite in ('`README.md:4`', '`package.json:12`', '`web/app.tsx:30`'):
+            with self.subTest(cite=cite):
+                body = self.points('No') + f'\nSee {cite}.'
+                self.assertIn('FAIL   inline', self.gate_event(body, body, 'APPROVE', required=True))
+
+    def test_a_waiver_quoted_inside_a_code_fence_is_not_a_waiver(self):
+        body = self.points('Yes. The sentinel.')
+        text = body + '\n\n```md\n' + self.WAIVER + '```\n'
+        self.assertIn('FAIL   inline', self.gate_event(text, body, 'REQUEST_CHANGES', required=True))
+
+    def test_a_template_marker_turns_the_gate_on_and_no_marker_leaves_it_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tpl = pathlib.Path(tmp) / 'draft_template.md'
+            tpl.write_text('1. Breaks current production behaviour: \n')
+            self.assertFalse(self.cd.inline_required(tmp))
+            tpl.write_text('1. Breaks current production behaviour: \n<!-- inline: required -->\n')
+            self.assertTrue(self.cd.inline_required(tmp))
+        self.assertFalse(self.cd.inline_required(None))
+
+    def test_a_marker_quoted_in_prose_does_not_switch_the_gate_on(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pathlib.Path(tmp, 'draft_template.md').write_text('<!-- The line `<!-- inline: required -->` turns it on. -->\n')
+            self.assertFalse(self.cd.inline_required(tmp))
+
+    def test_the_template_is_found_when_rules_lists_the_project_dir_and_the_global_dir(self):
+        with tempfile.TemporaryDirectory() as project, tempfile.TemporaryDirectory() as global_dir:
+            pathlib.Path(project, 'draft_template.md').write_text('<!-- inline: required -->\n')
+            self.assertTrue(self.cd.inline_required(os.pathsep.join([project, global_dir])))
 
 
 class ImpactMapGate(unittest.TestCase):
@@ -818,6 +884,47 @@ class DraftVoice(unittest.TestCase):
         body = ('3. Serious bug: No. The code is the same as the version I approved, rebased onto develop.\n\n'
                 'Approving again. The code is the same as the version I approved, and your tests pass.')
         self.assertTrue(self.cd.repeated_phrase(body))
+
+    def test_a_local_path_in_the_body_is_refused(self):
+        """The PR reader opens the body on GitHub, where `evidence/...` and `/Users/...` are dead ends: a claim names
+        something they can see (a test, a file:line in the diff, a PR number) and the run log stays in the draft.
+        #19823 shipped a body citing its own run log."""
+        for text in (
+            'Both tests are in and they bite (`evidence/19823/runs.txt`).',
+            'The conflict is at `evidence/19823/merge-conflict.txt`.',
+            'I ran it in /Users/me/Works/swag-pr-19823 and it passed.',
+            'The payload is in /tmp/rv/post/19823.review.json.',
+            'See ~/.pi/agent/memory for the run.',
+            'The draft sits in reports/reviews/19823.md.',
+            'See `./evidence/19823/runs.txt`.',
+            'See `../reports/reviews/19823.md`.',
+        ):
+            with self.subTest(text=text):
+                self.assertTrue(self.cd.LOCAL_ONLY.findall(text))
+        for text in (
+            'Both tests pin what I asked for: flipping the namespace filter turns one red.',
+            'The conflict is in `dual_publish.py` and `realtime.md`, after #19675 changed the same function.',
+            'Rerun `pytest tests/features/notifications` after the merge.',
+            "Every worker runs `open('/tmp/report.csv', 'w')`, so two pods race on one file.",
+            'The cache dir `~/.cache/app` is read without a fallback.',
+            'The helper lives in `app/evidence/score.py`.',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.cd.LOCAL_ONLY.findall(text), [])
+
+    def test_the_project_template_decides_the_points_and_the_budget(self):
+        """A project whose draft_template.md numbers five points and sets a body budget is checked against those five,
+        not against this checker's own seven, and its body has a word limit. No template means no limit."""
+        self.assertEqual(self.cd.points_from_template(str(HERE.parent / 'steps')), self.cd.DEFAULT_POINTS)
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / 'draft_template.md').write_text(
+                '1. Breaks current production behaviour: \n2. Feature flag: \n3. Security: \n'
+                '4. Serious bug: \n5. Architecture: \n<!-- body budget: 200 words -->\n')
+            self.assertEqual(self.cd.points_from_template(tmp),
+                             ['Breaks current production behaviour', 'Feature flag', 'Security', 'Serious bug',
+                              'Architecture'])
+            self.assertEqual(self.cd.body_budget(tmp), 200)
+        self.assertIsNone(self.cd.body_budget(str(HERE.parent / 'steps')))
 
     def test_repeats_that_are_not_ideas_are_left_alone(self):
         self.assertIsNone(self.cd.repeated_phrase('1. No. 2. No issue. 3. No. Heads up that this is DM. Heads up that this is DM.'))
@@ -926,6 +1033,22 @@ class SummaryGate(unittest.TestCase):
             out = self.run_cli(rules, 'Planned event: `APPROVE`\n\n' + self.BODY + '\n')
             self.assertIn('PASS   summary ', out)
             self.assertNotIn('FAIL   summary', out)
+
+    def inline_draft(self):
+        body = self.BODY.replace('3. Serious bug: No', '3. Serious bug: Yes. The sentinel is wrong.')
+        return f'Planned event: `REQUEST_CHANGES`\n\n**Body (EN, sẽ post):**\n\n{body}\n\n**Vì sao (đọc trước khi post):**\n'
+
+    def test_main_fails_a_request_changes_with_no_inline_when_the_template_requires_it(self):
+        with tempfile.TemporaryDirectory() as rules:
+            pathlib.Path(rules, 'draft_template.md').write_text('<!-- inline: required -->\n')
+            self.assertIn('FAIL   inline ', self.run_cli(rules, self.inline_draft()))
+
+    def test_main_leaves_inline_to_the_human_when_the_template_does_not_require_it(self):
+        with tempfile.TemporaryDirectory() as rules:
+            pathlib.Path(rules, 'draft_template.md').write_text('## PR này làm gì\n')
+            out = self.run_cli(rules, self.inline_draft())
+            self.assertIn('MANUAL inline ', out)
+            self.assertNotIn('FAIL   inline ', out)
 
     def test_a_points_table_that_disagrees_with_the_body_fails(self):
         self.assertIn('FAIL   summary-points', self.gate(self.summary(answers={3: 'Yes'})))

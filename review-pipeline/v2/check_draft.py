@@ -12,8 +12,14 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import triggers_config as tc  # noqa: E402
 
-POINTS = ['Breaks current production behaviour', 'Feature flag', 'Serious bug', 'Architecture',
-          'Style and conventions', 'AI misuse', 'Hard to follow']
+DEFAULT_POINTS = ['Breaks current production behaviour', 'Feature flag', 'Serious bug', 'Architecture',
+                  'Style and conventions', 'AI misuse', 'Hard to follow']
+POINTS = list(DEFAULT_POINTS)
+# The PR reader opens this text on GitHub, where a path that exists on my machine only is a dead end: a claim names
+# a test, a `file:dòng` in the diff, a PR or a commit instead, and the run log stays in the draft. #19823 shipped a
+# body citing `evidence/19823/runs.txt` and the author could not open it.
+# Only the pipeline's own dirs under /tmp and ~: a finding about code that writes to `/tmp/report.csv` (or a suggestion block) names those legitimately.
+LOCAL_ONLY = re.compile(r'(?<![\w/])(?:\.{1,2}/)?(?:evidence/|reports/reviews/|/Users/|/tmp/rv/|~/\.pi/)[^\s`)\'"]*')
 # Keep in sync with "Voice of the review" and "House style" in
 # /Users/hiiamtrong/Works/Sotatek/slive/swag-server-review/AGENTS.local.md
 BANNED = [('—', 'em dash'), (r'(?i)\bmutants?\b', '"mutant"'), (r'\bApproving\.', '"Approving."'),
@@ -102,6 +108,44 @@ def origin_missing(sec, rows, wt):
             if not any(re.search(rf'\b{re.escape(i)}\b', l) and ('không có chỗ ghi' in l or cited(i, l)) for l in sec.splitlines())]
 
 
+def _template(rules):
+    """RULES is the project's rule dir and the global one joined by os.pathsep, the project first (the extension sets it)."""
+    return next((t for d in (rules or '').split(os.pathsep) if d and (t := pathlib.Path(d) / 'draft_template.md').is_file()), None)
+
+
+def points_from_template(rules):
+    """A project whose draft_template.md numbers its points is checked against those points, because this repo asks
+    five and another asks seven. No template means this checker's own list."""
+    tpl = _template(rules)
+    labels = re.findall(r'(?m)^\d+\. (.+?): *$', tpl.read_text()) if tpl else []
+    return labels or DEFAULT_POINTS
+
+
+def body_budget(rules):
+    """The word limit a template sets with `<!-- body budget: N words -->`, or None when it sets none, which is
+    what the projects that never asked for one look like."""
+    tpl = _template(rules)
+    m = re.search(r'<!--\s*body budget:\s*(\d+)\s*words?\s*-->', tpl.read_text()) if tpl else None
+    return int(m.group(1)) if m else None
+
+
+def check_local_paths(posted):
+    hits = sorted(set(LOCAL_ONLY.findall(posted)))
+    say('FAIL' if hits else 'PASS', 'body-local-path',
+        f'text sẽ post trỏ đường dẫn chỉ máy này có: {hits}' if hits else 'không trỏ đường dẫn local nào')
+
+
+def check_body_length(body, rules):
+    budget = body_budget(rules)
+    if budget is None:
+        say('MANUAL', 'body-length', 'template không đặt `body budget`: chỉ người kiểm')
+        return
+    n = len(body.split())
+    over = n > budget
+    say('FAIL' if over else 'PASS', 'body-length',
+        f'body {n} từ, hạn {budget}: cắt bớt' if over else f'body {n} từ, trong hạn {budget}')
+
+
 def check_points(body, event):
     answers = {}
     for i, label in enumerate(POINTS, 1):
@@ -170,17 +214,27 @@ def check_summary(text, body, event):
 INLINE_BLOCK = re.compile(
     r'^### \d+\. `([^`]+)` L(\d+)(?:-L(\d+))? \((?:RIGHT|LEFT)\)\s*\n\n'
     r'\*\*Comment \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao', re.S | re.M)
-CODE_LINE = re.compile(r'`[\w./-]+\.(?:py|go|ts|js|sql|sh|ya?ml):\d+(?:-\d+)?`')
+CODE_LINE = re.compile(r'`[\w./-]+\.(?:py|go|tsx?|jsx?|sql|sh|ya?ml|json|toml|md|java|rb|rs|html|css):\d+(?:-\d+)?`')
 
 
-def check_inline(text, body, event=None):
+# A line the author fills in to say why this review has no inline comment (a PR-level finding, or the reviewer already commented the lines); the template's own `<...>` placeholder does not count.
+INLINE_WAIVER = re.compile(r'(?m)^\*\*Không inline vì:\*\*[ \t]*([^\s<].*)$')
+
+
+def inline_required(rules):
+    """`<!-- inline: required -->` in the template turns a missing inline comment from MANUAL into FAIL; a project without it keeps MANUAL."""
+    tpl = _template(rules)
+    return bool(tpl and re.search(r'(?m)^<!--\s*inline:\s*required\s*-->\s*$', tpl.read_text()))  # on a line of its own, so prose that quotes it does not switch the gate on
+
+
+def check_inline(text, body, event=None, required=False):
     """A finding tied to a line goes in an inline comment the author can apply with a click, not only in the body (#19323: a type-hint
     finding on four lines sat in the body of four reviews with no inline comment)."""
     marked = len(re.findall(r'(?m)^\*\*Comment \(EN, sẽ post\):\*\*', text))
     blocks = INLINE_BLOCK.findall(text)
     if marked != len(blocks):
         say('FAIL', 'inline-form', f'{marked} khối "Comment (EN, sẽ post)" nhưng build_payload chỉ đọc được {len(blocks)}: heading phải là "### N. `path` L12 (RIGHT)" rồi dòng trống, "**Comment (EN, sẽ post):**", "**Vì sao"')
-    if blocks:
+    if blocks:  # shortcut: one block passes whatever the number of Yes (one block can cover several), count findings per file if agents start adding a token block
         say('PASS', 'inline', f'{len(blocks)} inline comment trong {len({b[0] for b in blocks})} file')
         return
     yes = [i for i, label in enumerate(POINTS[:6], 1) if re.search(rf'(?m)^{i}\. {re.escape(label)}: Yes\b', body)]
@@ -194,6 +248,13 @@ def check_inline(text, body, event=None):
         if event == 'REQUEST_CHANGES':
             why.append('event REQUEST_CHANGES')
         why = ', '.join(why)
+        if required:
+            waiver = INLINE_WAIVER.search(re.sub(r'(?s)```.*?```', '', text))  # a quoted example is not a waiver
+            if waiver:
+                say('MANUAL', 'inline', f'không có inline comment, draft nói: {waiver.group(1).strip()[:120]}: Theo đọc lý do')
+            else:
+                say('FAIL', 'inline', f'không có inline comment mà {why}: viết khối inline kèm `suggestion`, hoặc điền dòng "**Không inline vì:** <lý do>" nếu finding là cấp PR hay dòng đó đã có người comment')
+            return
         say('MANUAL', 'inline', f'không có inline comment mà {why}: finding gắn dòng nên là inline kèm `suggestion` (AGENTS.local.md:197, :426); bỏ qua nếu là finding cấp PR (mô tả, nhãn, stack)')
     else:
         say('PASS', 'inline', 'không có finding nào cần gắn dòng')
@@ -344,6 +405,7 @@ def main():
     ap.add_argument('--rv', default=os.environ.get('RV'), required='RV' not in os.environ)
     ap.add_argument('--evid-root', help='thư mục chứa evidence/, mặc định <rv>/reports/reviews')
     a = ap.parse_args()
+    POINTS[:] = points_from_template(os.environ.get('RULES'))
     root = a.evid_root or f'{a.rv}/reports/reviews'
     text = pathlib.Path(a.draft).read_text()
     override = bool(re.search(r'(?m)^- \*\*Theo ghi đè:\*\*[ \t]*[^\s<].*\b\d{1,2}[:h]\d{2}\b', text))
@@ -361,12 +423,14 @@ def main():
     body = bm.group(1) if bm else ''
     posted = body + '\n'.join(re.findall(r'\*\*(?:Comment|Reply) \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao', text, re.S))
 
+    check_local_paths(posted)
     check_points(body, event)
+    check_body_length(body, os.environ.get('RULES'))
     if summary_required():
         check_summary(text, body, event)
     else:
         say('PASS', 'summary', 'template của project này không có mục Tóm tắt: không kiểm')
-    check_inline(text, body, event)
+    check_inline(text, body, event, inline_required(os.environ.get('RULES')))
     check_risk(text, event, override)
     run_outside(a, text, body, event, override, root, final=True)
     origins = tsv(a.triggers, 'VALUE_ORIGIN')

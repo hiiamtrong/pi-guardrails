@@ -58,7 +58,7 @@ cleanup_deps() {
   [ -z "$deps_started" ] || rv_compose rm -sf $deps_started >/dev/null 2>&1
   rm -f "$DEPS_BEFORE" "$deps_after"
 }
-trap 'cleanup_deps; [ -z "${WATCH:-}" ] || { pkill -P "$WATCH" 2>/dev/null; kill "$WATCH" 2>/dev/null; }; docker rm -f "$CNAME" >/dev/null 2>&1; rm -f "$TIMEOUT_FLAG"; [ "$(readlink "$LOCK")" != "$$" ] || rm -f "$LOCK"' EXIT
+trap 'cleanup_deps; [ -z "${WATCH:-}" ] || { pkill -P "$WATCH" 2>/dev/null; kill "$WATCH" 2>/dev/null; }; docker rm -f "$CNAME" >/dev/null 2>&1; rm -f "$TIMEOUT_FLAG" "${RESULT:-}"; [ "$(readlink "$LOCK")" != "$$" ] || rm -f "$LOCK"' EXIT
 waited=0; blind=0
 while ! ln -s "$$" "$LOCK" 2>/dev/null; do
   holder=$(readlink "$LOCK")
@@ -78,8 +78,20 @@ done
 ( sleep "${TESTS_RUN_TIMEOUT:-1500}" && { : > "$TIMEOUT_FLAG"; docker rm -f "$CNAME" >/dev/null 2>&1; } ) &
 WATCH=$!
 DEPS_BEFORE=$(mktemp)
+RESULT=$(mktemp)
 rv_compose ps --services 2>/dev/null | sort > "$DEPS_BEFORE"
+# The tests start their own containers with testcontainers. The compose stack points clients at DOCKER_HOST=unix:///tmp/docker.sock, which
+# only the `docker` service serves, and that service carries `deploy.replicas: 0`, so `up -d` alone starts nothing: --scale brings it up.
+# Its socket lives in the project's `tmp` volume, which compose.review.yaml replaces with a private tmpfs inside the run container, so the
+# volume is mounted at /dind and DOCKER_HOST points there. Ryuk stays off for this run: it publishes its port on the dind container, and the
+# run container cannot reach that, so leaving it on fails in pytest_configure before a single test starts.
+rv_compose up -d --scale docker=1 docker >/dev/null 2>&1 || true
+PROJECT=$(rv_compose config --format json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null)
+DIND_TMP=""
+[ -z "$PROJECT" ] || DIND_TMP="${PROJECT}_tmp"
 rv_compose run --rm -T --name "$CNAME" \
+  ${DIND_TMP:+-v "$DIND_TMP:/dind"} \
+  ${DIND_TMP:+-e DOCKER_HOST=unix:///dind/docker.sock} -e TESTCONTAINERS_HOST_OVERRIDE=docker -e TESTCONTAINERS_RYUK_DISABLED=true \
   -v "$WT/swag:/usr/src/app/swag:ro" -v "$WT/tests:/usr/src/app/tests:ro" -v "$WT/libs:/usr/src/app/libs:ro" \
   ${EXTRA_DOCKER_ARGS:-} \
   -e MONGO_URL=mongodb://mongos:27018/swag_test \
@@ -87,8 +99,14 @@ rv_compose run --rm -T --name "$CNAME" \
   -e REDIS_URL=redis://redis:6379/15 \
   -e SWAG_RUNNING_IN_TESTS=1 -e PYTHONOPTIMIZE=0 -e HOME=/tmp -e PROBE_LABEL \
   --entrypoint "" api sh -c "
-    pip install -q pytest pytest-flask pytest-mock pytest-forked >/dev/null 2>&1
+    # The image's venv has no pip of its own: uv installs into the interpreter that runs pytest, pip is the fallback for an image without uv.
+    if command -v uv >/dev/null; then uv pip install -q --python \"\$(command -v python)\" pytest pytest-flask pytest-mock pytest-forked testcontainers
+    else pip install -q pytest pytest-flask pytest-mock pytest-forked testcontainers; fi
     PYTHONPATH=/usr/src/app:/tmp/.local/lib/python3.12/site-packages python -m pytest -q -s -p no:cacheprovider -rfE $*
-  " 2>&1 | grep -E "passed|failed|error|FAILED|ERROR|Error|assert|R[0-9]+::" | grep -v "Warning\|warn(" | tail -25
+  " 2>&1 | grep -E "passed|failed|error|FAILED|ERROR|Error|assert|R[0-9]+::" | grep -v "Warning\|warn(" | tail -25 > "$RESULT"
+cat "$RESULT"
 pkill -P "$WATCH" 2>/dev/null; kill "$WATCH" 2>/dev/null
 [ ! -e "$TIMEOUT_FLAG" ] || { echo "ABORT: test chạy quá ${TESTS_RUN_TIMEOUT:-1500}s (không tính thời gian đợi khoá), đã dừng container $CNAME" >&2; exit 124; }
+# The filter above hides everything but result lines, and the pipe loses pytest's status: a failed install or a crash before pytest started
+# used to end here with empty output and exit 0, which reads as a pass. A run with no pytest summary is an infrastructure failure (125).
+grep -qE "[0-9]+ (passed|failed|error)|no tests ran" "$RESULT" || { echo "NO TEST RESULT: pytest did not print a summary (install or startup failed)" >&2; exit 125; }

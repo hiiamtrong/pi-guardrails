@@ -966,7 +966,7 @@ function testRunner() {
   // `docker rm -f <name>` kills a hung fake run the way it would remove the real container; FAKE_HANG makes the run hang until then.
   writeFileSync(
     join(bin, "docker"),
-    `#!/bin/sh\nif [ "$1" = rm ]; then echo "rm $*" >> ${join(bin, "argv.txt")}; [ ! -f ${join(bin, "pid")} ] || kill $(cat ${join(bin, "pid")}) 2>/dev/null; exit 0; fi\ncase "$*" in *" ps --services"*) if [ -n "$FAKE_API_APPEARS" ] && [ -f ${join(bin, "ps-seen")} ]; then echo api; exit 0; fi; if [ -n "$FAKE_DEPS_ALREADY" ] || [ -f ${join(bin, "ps-seen")} ]; then echo postgres; else : > ${join(bin, "ps-seen")}; fi; exit 0 ;; *" rm -sf "*) echo "$*" >> ${join(bin, "deps-removed.txt")}; exit 0 ;; esac\necho "start $$" >> ${log}\necho "argv $*" >> ${join(bin, "argv.txt")}\nif [ -n "$FAKE_HANG" ]; then echo $$ > ${join(bin, "pid")}; exec sleep 30; fi\nsleep 1\necho "end $$" >> ${log}\necho "1 passed"\n`,
+    `#!/bin/sh\nif [ "$1" = rm ]; then echo "rm $*" >> ${join(bin, "argv.txt")}; [ ! -f ${join(bin, "pid")} ] || kill $(cat ${join(bin, "pid")}) 2>/dev/null; exit 0; fi\ncase "$*" in *" ps --services"*) if [ -n "$FAKE_API_APPEARS" ] && [ -f ${join(bin, "ps-seen")} ]; then echo api; exit 0; fi; if [ -n "$FAKE_DEPS_ALREADY" ] || [ -f ${join(bin, "ps-seen")} ]; then echo postgres; else : > ${join(bin, "ps-seen")}; fi; exit 0 ;; *" rm -sf "*) echo "$*" >> ${join(bin, "deps-removed.txt")}; exit 0 ;; esac\ncase "$*" in *" up "*) echo "$*" >> ${join(bin, "ups.txt")}; exit 0 ;; *" config "*) [ -n "$FAKE_NO_CONFIG" ] || echo '{"name":"fakeproj"}'; exit 0 ;; esac\necho "start $$" >> ${log}\necho "argv $*" >> ${join(bin, "argv.txt")}\nif [ -n "$FAKE_HANG" ]; then echo $$ > ${join(bin, "pid")}; exec sleep 30; fi\nsleep 1\necho "end $$" >> ${log}\n[ -n "$FAKE_NO_RESULT" ] || echo "1 passed"\n`,
     { mode: 0o755 },
   );
   const wt = mkdtempSync(join(tmpdir(), "wt-"));
@@ -981,7 +981,7 @@ function testRunner() {
       child.stderr.on("data", (d) => (stderr += d));
       child.on("close", (code) => resolve({ code, stdout, stderr }));
     });
-  return { run, log, lock, root: f.root, argv: join(bin, "argv.txt"), depsRemoved: join(bin, "deps-removed.txt") };
+  return { run, log, lock, root: f.root, argv: join(bin, "argv.txt"), ups: join(bin, "ups.txt"), depsRemoved: join(bin, "deps-removed.txt") };
 }
 
 test("run_pr_tests.sh runs the tests under compose.review.yaml, which mounts the checkout read-only and gives /tmp to the run alone", async () => {
@@ -994,6 +994,30 @@ test("run_pr_tests.sh runs the tests under compose.review.yaml, which mounts the
   assert.match(yaml, /volumes: !override\n\s+- \.:\/usr\/src\/app\/:ro\n\s+- \/usr\/src\/app\/\.venv\n/);
   assert.match(yaml, /tmpfs:\n\s+- \/tmp\n/);
   assert.doesNotMatch(yaml, /tmp:\/tmp|:\/usr\/src\/app\/\s*$/m);
+});
+
+test("run_pr_tests.sh starts the docker daemon the tests need and points them at its socket, mounted from the project's tmp volume", async () => {
+  const { run, argv, ups } = testRunner();
+  assert.equal((await run()).code, 0);
+  // the service has `deploy.replicas: 0`, so only --scale brings it up
+  assert.match(readFileSync(ups, "utf8"), / up -d --scale docker=1 docker\n/);
+  const call = readFileSync(argv, "utf8");
+  assert.match(call, / -v fakeproj_tmp:\/dind -e DOCKER_HOST=unix:\/\/\/dind\/docker\.sock /);
+  assert.match(call, / -e TESTCONTAINERS_HOST_OVERRIDE=docker -e TESTCONTAINERS_RYUK_DISABLED=true /);
+});
+
+test("run_pr_tests.sh runs without the dind mount when compose cannot name the project", async () => {
+  const { run, argv } = testRunner();
+  assert.equal((await run({ FAKE_NO_CONFIG: "1" })).code, 0);
+  assert.doesNotMatch(readFileSync(argv, "utf8"), /\/dind/);
+});
+
+test("run_pr_tests.sh exits 125 with NO TEST RESULT when pytest never printed a summary, instead of passing with empty output", async () => {
+  const { run, lock } = testRunner();
+  const result = await run({ FAKE_NO_RESULT: "1" });
+  assert.equal(result.code, 125, result.stderr);
+  assert.match(result.stderr, /NO TEST RESULT/);
+  assert.equal(existsSync(lock), false);
 });
 
 test("run_pr_tests.sh refuses to fall back to the local compose stack when K3S_SSH is missing", async () => {

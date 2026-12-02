@@ -43,7 +43,17 @@ LOCK="$REPO/reports/reviews/.tests.lock"
 CNAME="rvtest-$$"
 TIMEOUT_FLAG="$REPO/reports/reviews/.tests.timeout-$$"
 trap 'exit 1' INT TERM HUP
-trap '[ -z "${WATCH:-}" ] || { pkill -P "$WATCH" 2>/dev/null; kill "$WATCH" 2>/dev/null; }; docker rm -f "$CNAME" >/dev/null 2>&1; rm -f "$TIMEOUT_FLAG"; [ "$(readlink "$LOCK")" != "$$" ] || rm -f "$LOCK"' EXIT
+# `run --rm` removes only the run container: the services it starts as dependencies stayed up, and on this machine they piled up to about
+# 5 GB in the Kiri VM. Remember what was already running, so the trap removes only what this run started and never another stack's containers.
+cleanup_deps() {
+  [ -f "${DEPS_BEFORE:-/nonexistent}" ] || return 0
+  deps_after=$(mktemp)
+  docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" ps --services 2>/dev/null | sort > "$deps_after"
+  deps_started=$(comm -13 "$DEPS_BEFORE" "$deps_after")
+  [ -z "$deps_started" ] || docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" rm -sf $deps_started >/dev/null 2>&1
+  rm -f "$DEPS_BEFORE" "$deps_after"
+}
+trap 'cleanup_deps; [ -z "${WATCH:-}" ] || { pkill -P "$WATCH" 2>/dev/null; kill "$WATCH" 2>/dev/null; }; docker rm -f "$CNAME" >/dev/null 2>&1; rm -f "$TIMEOUT_FLAG"; [ "$(readlink "$LOCK")" != "$$" ] || rm -f "$LOCK"' EXIT
 waited=0; blind=0
 while ! ln -s "$$" "$LOCK" 2>/dev/null; do
   holder=$(readlink "$LOCK")
@@ -62,6 +72,8 @@ done
 # && so that killing the sleep (the run ended in time) cancels the rest
 ( sleep "${TESTS_RUN_TIMEOUT:-1500}" && { : > "$TIMEOUT_FLAG"; docker rm -f "$CNAME" >/dev/null 2>&1; } ) &
 WATCH=$!
+DEPS_BEFORE=$(mktemp)
+docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" ps --services 2>/dev/null | sort > "$DEPS_BEFORE"
 docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" run --rm -T --name "$CNAME" \
   -v "$WT/swag:/usr/src/app/swag:ro" -v "$WT/tests:/usr/src/app/tests:ro" -v "$WT/libs:/usr/src/app/libs:ro" \
   ${EXTRA_DOCKER_ARGS:-} \

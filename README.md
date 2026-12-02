@@ -237,9 +237,17 @@ Limits:
 
 ## Jev decisions
 
-`comment-guard`, `ponytail-review-on-settle`, `test-gaps-on-settle` and `secret-guard` call the [TypeSafe System One API](https://docs.typesafe.ai/api) with model `TYPESAFE_MODEL` (default `jev-latest`). They read `TYPESAFE_API_KEY`, `TYPESAFE_BASE_URL` (default `https://api.typesafe.ai`), and `TYPESAFE_MODEL` from the environment, or from `~/.pi/agent/mcp-env.json` when `TYPESAFE_API_KEY` is unset. To route through OpenRouter, set `TYPESAFE_BASE_URL` to `https://openrouter.ai/api` and use an OpenRouter key. Set `TYPESAFE_API_KEY=` (empty) to disable Jev.
+`comment-guard`, `ponytail-review-on-settle`, `test-gaps-on-settle` and `secret-guard` call the [TypeSafe System One API](https://docs.typesafe.ai/api) with model `TYPESAFE_MODEL` (default `jev-latest`). They read `TYPESAFE_API_KEY`, `TYPESAFE_BASE_URL` (default `https://api.typesafe.ai`), and `TYPESAFE_MODEL` from the environment, or from `~/.pi/agent/mcp-env.json` when `TYPESAFE_API_KEY` is unset. The endpoint is always `<base>/v1/systemone`, so the three providers differ only in base URL and key:
 
-The thresholds were calibrated against Jev 1.13, and the `jev-latest` alias moves when TypeSafe ships a new version. Pin the version with `TYPESAFE_MODEL`, then rerun `bench/` before moving to a newer one. Version IDs differ by provider: `jev-1.13.0` on `api.typesafe.ai`, `typesafe/jev-1.13-20260917` on OpenRouter.
+| Provider | `TYPESAFE_BASE_URL` | Key |
+|---|---|---|
+| TypeSafe | `https://api.typesafe.ai` | TypeSafe key |
+| OpenRouter | `https://openrouter.ai/api` | `sk-or-v1-...` |
+| opencode | `https://opencode.ai/inference` | `oc_sk_...` from `/login` |
+
+OpenRouter serves the same protocol only while its relay accepts the path. When it answers `400 Request path cannot be relayed`, the request never reaches Jev, so switch to opencode or TypeSafe instead of debugging the extension. Set `TYPESAFE_API_KEY=` (empty) to disable Jev.
+
+The thresholds were calibrated against Jev 1.13, and the `jev-latest` alias moves when TypeSafe ships a new version. Pin the version with `TYPESAFE_MODEL`, then rerun `bench/` before moving to a newer one. Version IDs differ by provider: `jev-1.13.0` on `api.typesafe.ai`, `typesafe/jev-1.13-20260917` on OpenRouter, `jev-1.13` or the free `jev-1.13-free` on opencode.
 
 Jev receives the proposed code text, and `test-gaps-on-settle` sends whole test files and the source files they import, so only enable it for code you may send to TypeSafe (and OpenRouter, if used).
 
@@ -365,4 +373,15 @@ Results on 2026-11-08, Jev `typesafe/jev-1.13` through OpenRouter, threshold 0.4
 | Subagents | foreground and background children pass with the setting above; a foreground child without it leaks the token and password |
 
 The threshold moved from 0.6 to 0.4 after the first real run (recall 76% at 0.6). At 0.4 the main set still misclassifies a Twilio auth token as benign and two content hashes as secrets (`integrity sha512-...`, a release tag).
+
+Re-measured on 2026-11-26 through opencode (`https://opencode.ai/inference`), same 200 cases and the same threshold. Jev 1.13 on `jev-1.13-free` reproduces the numbers above (the paid `jev-1.13` was not run through the bench), and 1.14 scores below it on every suite, so 1.13 stays pinned. Per the [models page](https://docs.typesafe.ai/models.md), 1.14 adds only Box questions, which these extensions do not use:
+
+| Suite | Jev 1.13 | Jev 1.14 |
+|---|---|---|
+| comment-guard (50) | 50 decided, all correct | 47 decided, all correct |
+| ponytail (50) | 50 correct | 48 correct, 2 false reviews |
+| test-gaps (50) | 39 exact, recall 94.7%, precision 96.6%, AUC 0.988 | 34 exact, recall 94.0%, precision 92.8%, AUC 0.977 |
+| secret-guard (50) | recall 96.0%, precision 92.3%, AUC 0.968 | recall 92.0%, precision 88.5%, AUC 0.961 |
+
+Latency separates paid from free, not 1.14 from 1.13: `jev-1.13` and `jev-1.14` both answer at p50 0.45 s, while `jev-1.13-free` spikes to 4.8 s. A full main-set run costs about $0.006.
 

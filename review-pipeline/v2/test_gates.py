@@ -378,17 +378,21 @@ elif 'issues/9' in a[1]:
     print('type/feature')
 """
 
-    def run_gate(self, base, body, parent_ref, work=None):
+    def run_gate(self, base, body, parent_ref, work=None, edit=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             repo = tmp / 'repo'
             repo.mkdir()
             git = lambda *args: subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
             git('init', '-q')
+            (repo / 'a.py').write_text('x = 1\n')
+            git('add', 'a.py')
             git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x')
             head = git('rev-parse', 'HEAD')
             git('update-ref', 'refs/remotes/pr/9', head)
             git('update-ref', 'refs/remotes/origin/develop', head)
+            if edit:
+                edit(repo)
             bin_dir = tmp / 'bin'
             bin_dir.mkdir()
             (bin_dir / 'gh').write_text(self.FAKE_GH)
@@ -431,6 +435,27 @@ elif 'issues/9' in a[1]:
     def test_a_pr_mentioned_after_the_dependencies_section_does_not_count(self):
         code, out = self.run_gate('feat/parent', '## PR Dependencies\n- None\n\n## Description\nfollows #5', 'feat/parent')
         self.assertIn('FAIL   base=feat/parent', out)
+
+    def test_a_clean_review_clone_passes(self):
+        code, out = self.run_gate('develop', '', '')
+        self.assertIn('PASS   review clone', out)
+
+    def test_a_modified_tracked_file_in_the_review_clone_fails(self):
+        code, out = self.run_gate('develop', '', '', edit=lambda repo: (repo / 'a.py').write_text('x = [1,\n  2]\n'))
+        self.assertIn('FAIL   review clone', out)
+        self.assertIn('a.py', out)
+        self.assertEqual(code, 1)
+
+    def test_a_staged_change_in_the_review_clone_fails(self):
+        def stage(repo):
+            (repo / 'a.py').write_text('x = [1,\n  2]\n')
+            subprocess.run(['git', '-C', str(repo), 'add', 'a.py'], check=True)
+        code, out = self.run_gate('develop', '', '', edit=stage)
+        self.assertIn('FAIL   review clone', out)
+
+    def test_an_untracked_file_in_the_review_clone_does_not_fail(self):
+        code, out = self.run_gate('develop', '', '', edit=lambda repo: (repo / 'draft.md').write_text('x'))
+        self.assertIn('PASS   review clone', out)
 
 
 class HeadMoved(unittest.TestCase):

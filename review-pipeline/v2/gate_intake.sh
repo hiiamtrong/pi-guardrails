@@ -25,6 +25,9 @@ if [ -n "${AUTHOR_PATTERN:-}" ]; then
 else
   echo "INTAKE: INFO   author=$AUTHOR (pipeline.json không có authorPattern, không kiểm tác giả)"
 fi
+# A review clone is read-only: black 26.10.1 rewrote 8 tracked files in the swag-server one on 2026-12-01 and nobody saw it. Untracked files are fine (evidence/, drafts).
+CLONE_DIRTY=$(git -C "$RV" diff HEAD --name-only 2>&1) && [ -z "$CLONE_DIRTY" ] && CLONE_OK=ok || CLONE_OK=
+check "review clone $RV không có file tracked bị sửa${CLONE_DIRTY:+ ($(printf '%s' "$CLONE_DIRTY" | head -3 | tr '\n' ' '))}" "$CLONE_OK"
 LOCAL_PR=$(git -C "$RV" rev-parse "refs/remotes/pr/$N" 2>/dev/null)
 check "refs/remotes/pr/$N=${LOCAL_PR:0:10} API head=${HEAD:0:10}" "$([ "$LOCAL_PR" = "$HEAD" ] && echo ok)"
 WT_HEAD=$(git -C "$WT" rev-parse HEAD 2>/dev/null)

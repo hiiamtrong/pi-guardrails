@@ -77,7 +77,7 @@ It first calls an OpenAI-compatible endpoint from `~/.pi/agent/session-auto-name
 
 A session left open keeps its helper processes: the claude bridge's `claude --output-format` and the language servers a tool started are children of pi, and nothing stops them. `idle-sleep` stops them once the session has been idle, and pi starts them again on the next thing that needs them, so the only visible effect is a notice naming how many were released.
 
-Idle means no `input`, `agent_start`, `turn_start`, `tool_call` or `agent_end` for `PI_IDLE_SLEEP_MINUTES` (default 30, `0` disables the extension). A helper gets `SIGTERM`, then `SIGKILL` five seconds later. Only an allowlist of commands is touched: the claude bridge helper and the language servers, never MCP servers, whose lifecycle belongs to the adapter, and never a child whose command merely mentions one of those names, such as `sh -c "which gopls"`.
+Idle means no `input`, `agent_start`, `turn_start`, `tool_call` or `agent_end` for `PI_IDLE_SLEEP_MINUTES` (default 30; an unreadable value means the default, and a value of 0 or less disables the extension). A helper gets `SIGTERM`, then `SIGKILL` five seconds later. Only an allowlist of commands is touched: the claude bridge helper and the language servers, never MCP servers, whose lifecycle belongs to the adapter, and never a child whose command merely mentions one of those names, such as `sh -c "which gopls"`.
 
 ## Bundled packages
 

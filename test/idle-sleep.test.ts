@@ -27,10 +27,16 @@ function startHelper() {
   const helperPath = join(dir, "pyright-langserver");
   symlinkSync("/bin/sleep", helperPath);
   const child = spawn(helperPath, ["30"], { stdio: "ignore" });
+  // exitCode stays null for a child killed by a signal, so "still running" has to come from the exit event and not from that field.
+  const state = { exited: false, signal: null as NodeJS.Signals | null };
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
-    child.on("exit", (code, signal) => resolve({ code, signal })),
+    child.on("exit", (code, signal) => {
+      state.exited = true;
+      state.signal = signal;
+      resolve({ code, signal });
+    }),
   );
-  return { child, exited };
+  return { child, state, exited };
 }
 
 function load(env: string) {
@@ -72,7 +78,8 @@ test("an idle session stops its helpers and leaves everything else running", asy
   handlers.session_start({}, { ui: { notify: (message: string) => notes.push(message) } });
   assert.equal((await helper.exited).signal, "SIGTERM", "the helper is stopped by the idle timer");
   assert.match(notes.at(-1) ?? "", /released 1 helper/);
-  assert.equal(bystander.exitCode, null, "a child that is not a helper keeps running");
+  assert.equal(bystander.exitCode, null);
+  assert.equal(bystander.signalCode, null, "a child that is not a helper keeps running");
 
   bystander.kill("SIGKILL");
   handlers.session_shutdown();
@@ -88,7 +95,7 @@ test("work in flight pushes the deadline out instead of letting it fire mid-turn
   await wait(2_000);
   handlers.tool_call({});
   await wait(1_500);
-  assert.equal(helper.child.exitCode, null, "the timer must not fire while the session is working");
+  assert.equal(helper.state.exited, false, "the timer must not fire while the session is working");
 
   assert.equal((await helper.exited).signal, "SIGTERM", "the helper is stopped once the work stops");
   handlers.session_shutdown();
@@ -105,6 +112,20 @@ test("an empty PI_IDLE_SLEEP_MINUTES means the default, not off", () => {
 test("a value that is not a number falls back to the default instead of turning the extension off", () => {
   const handlers = load("30m");
   assert.ok(handlers.session_start, "the extension still arms its timer");
+  handlers.session_shutdown();
+  delete process.env.PI_IDLE_SLEEP_MINUTES;
+});
+
+test("a huge idle window does not overflow into an immediate release", async () => {
+  const helper = startHelper();
+  const handlers = load("100000");
+  handlers.session_start({}, { ui: { notify: () => {} } });
+
+  await wait(200);
+  assert.equal(helper.state.exited, false, "the timer must not fire right after the session starts");
+
+  helper.child.kill("SIGKILL");
+  await helper.exited;
   handlers.session_shutdown();
   delete process.env.PI_IDLE_SLEEP_MINUTES;
 });

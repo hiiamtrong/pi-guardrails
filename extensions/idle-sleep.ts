@@ -48,7 +48,9 @@ export default function (pi: ExtensionAPI) {
   const minutes = Number.isFinite(parsed) ? parsed : 30;
   if (minutes <= 0) return;
 
-  const idleAfterMs = minutes * 60_000;
+  // setTimeout takes at most 2^31-1 ms: a longer window overflows and fires after 1 ms, which would release helpers the moment a session
+  // starts. An idle window that far out is a way of saying "never", so the clamp is what the caller meant.
+  const idleAfterMs = Math.min(minutes * 60_000, 2 ** 31 - 1);
   const killAfterMs = 5_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let ctx: any;

@@ -13,6 +13,9 @@ WT="$(dirname "$REPO")/swag-pr-$PR"
 [ -d "$PR" ] && WT=$(cd "$PR" && pwd)
 [ -d "$WT" ] || { echo "no worktree at $WT" >&2; exit 1; }
 cd "$REPO"
+# The compose files and the project directory, in one place: `ps` and `rm` must look at the same project, or the cleanup removes the wrong
+# containers (or none). A function, not a string, so a checkout path with spaces still works.
+rv_compose() { docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" "$@"; }
 # REVIEW_ENV=k3s (the default once pipeline.json names a "k3sHost") runs the tests in a pod of their own on the k3s node: its own databases,
 # no shared lock, nothing left behind (see k3s/rv_k3s.sh). REVIEW_ENV=local keeps the compose stack on this machine, shared and one run at a time.
 [ -n "${K3S_SSH:-}" ] || { [ ! -f "$T/.pipeline-env" ] || K3S_SSH=$(. "$T/.pipeline-env" >/dev/null 2>&1; printf %s "${K3S_SSH:-}"); export K3S_SSH; }  # read in a subshell: the file also sets REPO, which this script uses for the checkout path
@@ -48,9 +51,11 @@ trap 'exit 1' INT TERM HUP
 cleanup_deps() {
   [ -f "${DEPS_BEFORE:-/nonexistent}" ] || return 0
   deps_after=$(mktemp)
-  docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" ps --services 2>/dev/null | sort > "$deps_after"
-  deps_started=$(comm -13 "$DEPS_BEFORE" "$deps_after")
-  [ -z "$deps_started" ] || docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" rm -sf $deps_started >/dev/null 2>&1
+  rv_compose ps --services 2>/dev/null | sort > "$deps_after"
+  # `api` is this run's own container, removed right below by `docker rm -f $CNAME`; and another agent's `docker compose run api` is not ours to
+  # remove, which the before/after diff cannot tell apart because both appear while this run is going.
+  deps_started=$(comm -13 "$DEPS_BEFORE" "$deps_after" | grep -vx api)
+  [ -z "$deps_started" ] || rv_compose rm -sf $deps_started >/dev/null 2>&1
   rm -f "$DEPS_BEFORE" "$deps_after"
 }
 trap 'cleanup_deps; [ -z "${WATCH:-}" ] || { pkill -P "$WATCH" 2>/dev/null; kill "$WATCH" 2>/dev/null; }; docker rm -f "$CNAME" >/dev/null 2>&1; rm -f "$TIMEOUT_FLAG"; [ "$(readlink "$LOCK")" != "$$" ] || rm -f "$LOCK"' EXIT
@@ -73,8 +78,8 @@ done
 ( sleep "${TESTS_RUN_TIMEOUT:-1500}" && { : > "$TIMEOUT_FLAG"; docker rm -f "$CNAME" >/dev/null 2>&1; } ) &
 WATCH=$!
 DEPS_BEFORE=$(mktemp)
-docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" ps --services 2>/dev/null | sort > "$DEPS_BEFORE"
-docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" run --rm -T --name "$CNAME" \
+rv_compose ps --services 2>/dev/null | sort > "$DEPS_BEFORE"
+rv_compose run --rm -T --name "$CNAME" \
   -v "$WT/swag:/usr/src/app/swag:ro" -v "$WT/tests:/usr/src/app/tests:ro" -v "$WT/libs:/usr/src/app/libs:ro" \
   ${EXTRA_DOCKER_ARGS:-} \
   -e MONGO_URL=mongodb://mongos:27018/swag_test \

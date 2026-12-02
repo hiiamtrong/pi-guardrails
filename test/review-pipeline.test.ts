@@ -966,7 +966,7 @@ function testRunner() {
   // `docker rm -f <name>` kills a hung fake run the way it would remove the real container; FAKE_HANG makes the run hang until then.
   writeFileSync(
     join(bin, "docker"),
-    `#!/bin/sh\nif [ "$1" = rm ]; then echo "rm $*" >> ${join(bin, "argv.txt")}; [ ! -f ${join(bin, "pid")} ] || kill $(cat ${join(bin, "pid")}) 2>/dev/null; exit 0; fi\ncase "$*" in *" ps --services"*) if [ -n "$FAKE_DEPS_ALREADY" ] || [ -f ${join(bin, "ps-seen")} ]; then echo postgres; else : > ${join(bin, "ps-seen")}; fi; exit 0 ;; *" rm -sf "*) echo "$*" >> ${join(bin, "deps-removed.txt")}; exit 0 ;; esac\necho "start $$" >> ${log}\necho "argv $*" >> ${join(bin, "argv.txt")}\nif [ -n "$FAKE_HANG" ]; then echo $$ > ${join(bin, "pid")}; exec sleep 30; fi\nsleep 1\necho "end $$" >> ${log}\necho "1 passed"\n`,
+    `#!/bin/sh\nif [ "$1" = rm ]; then echo "rm $*" >> ${join(bin, "argv.txt")}; [ ! -f ${join(bin, "pid")} ] || kill $(cat ${join(bin, "pid")}) 2>/dev/null; exit 0; fi\ncase "$*" in *" ps --services"*) if [ -n "$FAKE_API_APPEARS" ] && [ -f ${join(bin, "ps-seen")} ]; then echo api; exit 0; fi; if [ -n "$FAKE_DEPS_ALREADY" ] || [ -f ${join(bin, "ps-seen")} ]; then echo postgres; else : > ${join(bin, "ps-seen")}; fi; exit 0 ;; *" rm -sf "*) echo "$*" >> ${join(bin, "deps-removed.txt")}; exit 0 ;; esac\necho "start $$" >> ${log}\necho "argv $*" >> ${join(bin, "argv.txt")}\nif [ -n "$FAKE_HANG" ]; then echo $$ > ${join(bin, "pid")}; exec sleep 30; fi\nsleep 1\necho "end $$" >> ${log}\necho "1 passed"\n`,
     { mode: 0o755 },
   );
   const wt = mkdtempSync(join(tmpdir(), "wt-"));
@@ -1024,6 +1024,12 @@ test("run_pr_tests.sh removes the services a local run started, so nothing is le
 test("run_pr_tests.sh leaves services it found already running alone", async () => {
   const { run, depsRemoved } = testRunner();
   assert.equal((await run({ FAKE_DEPS_ALREADY: "1" })).code, 0);
+  assert.equal(existsSync(depsRemoved), false);
+});
+
+test("run_pr_tests.sh does not remove the api service, its own container and that of any other compose run", async () => {
+  const { run, depsRemoved } = testRunner();
+  assert.equal((await run({ FAKE_API_APPEARS: "1" })).code, 0);
   assert.equal(existsSync(depsRemoved), false);
 });
 

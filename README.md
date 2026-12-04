@@ -1,6 +1,6 @@
 # Pi GitHub Guards
 
-A Pi package with twelve workflow and security extensions:
+A Pi package with thirteen workflow and security extensions:
 
 - **`comment-guard`** reviews new code comments, suppressions, and Python future annotations before they are written.
 - **`ponytail-review-on-settle`** runs `/skill:ponytail-review` after a turn that edited code in a git working tree, unless the edits were trivial or landed in scratch/report directories.
@@ -10,6 +10,7 @@ A Pi package with twelve workflow and security extensions:
 - **`pr-review-archive`** archives human PR review evidence in a local SQLite database.
 - **`review-pipeline`** adds `/review-pr <GitHub PR link>`, which opens a live web UI for the PR review pipeline of the repo whose review checkout you are in, and tracks the step the agent is on.
 - **`compact-continue`** resumes the run once after Pi compacts the context at the end of a run, so the task is not left waiting for you.
+- **`copy-blocks`** adds a `[ Copy ]` row under an assistant message for each ``` block or `<copy>` block, and `/copyblock [N]`. Clicking a row needs `"tuiMode": "fullscreen"` in `~/.pi/agent/settings.json` (restart Pi). Fences and `<copy>` tags count only at the start of a line.
 - **`session-auto-name`** names each session after its work, keeps the name current as the work changes, and renames the Orca tab to match.
 - **`worktree-bootstrap`** configures a personal, per-repository `post-checkout` bootstrap hook that copies selected ignored files into new Git worktrees.
 - **`whoami`** gives the agent a `whoami` tool that returns who you are in the current project (role, client, context) from Markdown files you write under `~/.pi/agent/whoami/`, and `/whoami-init` to create them.

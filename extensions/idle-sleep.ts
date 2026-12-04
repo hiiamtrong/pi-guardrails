@@ -8,6 +8,8 @@ type ExtensionAPI = {
   on: (event: string, handler: (event: any, ctx: any) => unknown) => void;
 };
 
+const STATUS_KEY = "idle-sleep";
+
 export type ChildProcess = { pid: number; ppid: number; command: string };
 
 // The command is the last column of `ps -axo pid=,ppid=,command=` and keeps its spaces, so the two numeric fields are split off and the
@@ -54,8 +56,14 @@ export default function (pi: ExtensionAPI) {
   const killAfterMs = 5_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let ctx: any;
+  let asleep = false;
 
-  const release = () =>
+  // The notify toast scrolls away in a session nobody is looking at; the status line stays until the session wakes.
+  const show = (text: string | undefined) => ctx?.ui?.setStatus?.(STATUS_KEY, text);
+
+  const release = () => {
+    asleep = true;
+    show(`💤 idle ${minutes}m, sleeping since ${new Date().toTimeString().slice(0, 5)}`);
     execFile("/bin/ps", ["-axo", "pid=,ppid=,command="], (error, stdout) => {
       if (error) return; // ps failing must never take the session down with it
       const victims = pickReclaimable(parseChildProcesses(stdout), process.pid);
@@ -72,14 +80,22 @@ export default function (pi: ExtensionAPI) {
         for (const victim of victims) {
           try {
             process.kill(victim.pid, "SIGKILL");
-          } catch {}
+          } catch {
+            // Already reaped by the earlier SIGTERM.
+          }
         }
       }, killAfterMs);
       insist.unref?.();
+      show(`💤 idle ${minutes}m, sleeping since ${new Date().toTimeString().slice(0, 5)}, released ${victims.length} helpers`);
       ctx?.ui?.notify?.(`idle ${minutes}m: released ${victims.length} helper processes`, "info");
     });
+  };
 
   const arm = () => {
+    if (asleep) {
+      asleep = false;
+      show(undefined);
+    }
     if (timer) clearTimeout(timer);
     timer = setTimeout(release, idleAfterMs);
     timer.unref?.();
@@ -101,5 +117,6 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     if (timer) clearTimeout(timer);
     timer = undefined;
+    show(undefined);
   });
 }

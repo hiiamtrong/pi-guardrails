@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const mod = await import("../extensions/idle-sleep.ts?test=idle-sleep");
+const mod = await import("../extensions/idle-sleep.ts");
 const { parseChildProcesses, reclaimable, pickReclaimable, default: idleSleep } = mod;
+type ChildProcess = import("../extensions/idle-sleep.ts").ChildProcess;
 
 // Columns as `/bin/ps -axo pid=,ppid=,command=` prints them, including the leading spaces the format pads with.
 const psOutput = [
@@ -63,7 +64,7 @@ test("a bridge helper and a language server are reclaimable, a shell wrapper nam
 test("pickReclaimable keeps only this session's own helpers", () => {
   const rows = parseChildProcesses(psOutput);
   assert.deepEqual(
-    pickReclaimable(rows, 1).map((row) => row.pid),
+    pickReclaimable(rows, 1).map((row: ChildProcess) => row.pid),
     [12, 13, 14],
   );
   assert.deepEqual(pickReclaimable(rows, 99), []);
@@ -82,7 +83,7 @@ test("an idle session stops its helpers and leaves everything else running", asy
   assert.equal(bystander.signalCode, null, "a child that is not a helper keeps running");
 
   bystander.kill("SIGKILL");
-  handlers.session_shutdown();
+  handlers.session_shutdown({});
   delete process.env.PI_IDLE_SLEEP_MINUTES;
 });
 
@@ -98,21 +99,36 @@ test("work in flight pushes the deadline out instead of letting it fire mid-turn
   assert.equal(helper.state.exited, false, "the timer must not fire while the session is working");
 
   assert.equal((await helper.exited).signal, "SIGTERM", "the helper is stopped once the work stops");
-  handlers.session_shutdown();
+  handlers.session_shutdown({});
+  delete process.env.PI_IDLE_SLEEP_MINUTES;
+});
+
+test("a sleeping session shows a status that the next activity clears", async () => {
+  const helper = startHelper();
+  const handlers = load("0.001");
+  const status: (string | undefined)[] = [];
+  handlers.session_start({}, { ui: { notify: () => {}, setStatus: (_key: string, text?: string) => status.push(text) } });
+  await helper.exited;
+  await wait(100);
+  assert.match(status.at(-1) ?? "", /sleeping since \d\d:\d\d, released 1 helpers/);
+
+  handlers.input({});
+  assert.equal(status.at(-1), undefined, "activity wakes the session and removes the status");
+  handlers.session_shutdown({});
   delete process.env.PI_IDLE_SLEEP_MINUTES;
 });
 
 test("an empty PI_IDLE_SLEEP_MINUTES means the default, not off", () => {
   const handlers = load("");
   assert.ok(handlers.session_start, "the extension still arms its timer");
-  handlers.session_shutdown();
+  handlers.session_shutdown({});
   delete process.env.PI_IDLE_SLEEP_MINUTES;
 });
 
 test("a value that is not a number falls back to the default instead of turning the extension off", () => {
   const handlers = load("30m");
   assert.ok(handlers.session_start, "the extension still arms its timer");
-  handlers.session_shutdown();
+  handlers.session_shutdown({});
   delete process.env.PI_IDLE_SLEEP_MINUTES;
 });
 
@@ -126,7 +142,7 @@ test("a huge idle window does not overflow into an immediate release", async () 
 
   helper.child.kill("SIGKILL");
   await helper.exited;
-  handlers.session_shutdown();
+  handlers.session_shutdown({});
   delete process.env.PI_IDLE_SLEEP_MINUTES;
 });
 

@@ -11,15 +11,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import triggers_config as tc  # noqa: E402
+from check_local_paths import LOCAL_ONLY  # noqa: E402
 
 DEFAULT_POINTS = ['Breaks current production behaviour', 'Feature flag', 'Serious bug', 'Architecture',
                   'Style and conventions', 'AI misuse', 'Hard to follow']
 POINTS = list(DEFAULT_POINTS)
-# The PR reader opens this text on GitHub, where a path that exists on my machine only is a dead end: a claim names
-# a test, a `file:dòng` in the diff, a PR or a commit instead, and the run log stays in the draft. #19823 shipped a
-# body citing `evidence/19823/runs.txt` and the author could not open it.
-# Only the pipeline's own dirs under /tmp and ~: a finding about code that writes to `/tmp/report.csv` (or a suggestion block) names those legitimately.
-LOCAL_ONLY = re.compile(r'(?<![\w/])(?:\.{1,2}/)?(?:evidence/|reports/reviews/|/Users/|/tmp/rv/|~/\.pi/)[^\s`)\'"]*')
 # Keep in sync with "Voice of the review" and "House style" in
 # /Users/hiiamtrong/Works/Sotatek/slive/swag-server-review/AGENTS.local.md
 BANNED = [('—', 'em dash'), (r'(?i)\bmutants?\b', '"mutant"'), (r'\bApproving\.', '"Approving."'),

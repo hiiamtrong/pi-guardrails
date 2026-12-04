@@ -4,7 +4,7 @@
 # The POST below is a separate command that runs AFTER this script finishes, so the export here does not reach it: start that command with
 #   export GH_TOKEN="$(gh auth token -h github.com -u __REVIEWER__)"; gh api ... -X POST --input <payload>
 # or pi's identity guard blocks it (a gh write must pin its own token; the keyring's active account is shared with other sessions).
-# Stop cases to run before use: unseen comment, bot-only unseen comment, wrong event, description changed, other token, payload not the pin, the base branch on the watchlist, file list changed, API error, head moved.
+# Stop cases to run before use: unseen comment, bot-only unseen comment, wrong event, description changed, other token, payload not the pin, payload cites a local path, the base branch on the watchlist, file list changed, API error, head moved.
 set -u
 POST_DIR=${POST_DIR:-/tmp/rv/post}; OUT=${OUT:-$POST_DIR}
 cd "$POST_DIR"
@@ -51,4 +51,7 @@ DRAFT=$RV/reports/reviews/$D.md WORK=$OUT/$D-status $V2/pipeline_status.sh $N > 
 UNSEEN=$($RV/reports/reviews/tools/comments_seen.sh $N --unseen $POST_DIR/$D.seen); rc=$?
 [ $rc -eq 0 ] || fail "comments not in the draft (rc=$rc): $(printf '%s' "$UNSEEN" | cut -c1-200 | tr '\n' '|')"
 shasum -a 256 -c $D.approved.sha256 > /dev/null || fail "payload differs from the approved text"
+# The POST sends this payload, not the draft step 05 read: a rebuilt-late or edited payload can still carry a path only this machine has.
+PAYLOADS=("$D.review.json"); for f in "$D".reply-*.json; do [ ! -e "$f" ] || PAYLOADS+=("$f"); done
+LOCAL=$(python3.12 "$V2/check_local_paths.py" --payload "${PAYLOADS[@]}" 2>&1) || fail "the payload cites paths only this machine has: $(printf '%s' "$LOCAL" | head -c 300 | tr '\n' ' ')"
 echo "guards passed at $(TZ=Asia/Ho_Chi_Minh date '+%H:%M:%S') ICT (head ${HEAD:0:10}, $BB ${DEV:0:10}, pin $(cut -c1-16 $D.approved.sha256))"

@@ -1079,5 +1079,124 @@ class SummaryGate(unittest.TestCase):
         self.assertIn('FAIL   summary-points', self.gate(self.summary(answers={3: 'Yes'})))
 
 
+class LocalPaths(unittest.TestCase):
+    """One pattern for text that goes to GitHub: the scanner, its CLI, and the post guard that reads the payload."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(HERE))
+        import check_local_paths
+        cls.clp = check_local_paths
+
+    def cli(self, *args):
+        return subprocess.run([sys.executable, '-I', str(HERE / 'check_local_paths.py'), *args], capture_output=True, text=True)
+
+    def test_it_finds_the_machine_local_paths(self):
+        for text, want in (
+            ('see reports/reviews/19823.md', ['reports/reviews/19823.md']),
+            ('log in evidence/19823/runs.txt now', ['evidence/19823/runs.txt']),
+            ('ran in /Users/me/Works/swag', ['/Users/me/Works/swag']),
+            ('payload /tmp/rv/post/9.review.json.', ['/tmp/rv/post/9.review.json.']),
+            ('see ~/.pi/agent/memory', ['~/.pi/agent/memory']),
+            ('both evidence/1/a.txt and /tmp/rv/b', ['/tmp/rv/b', 'evidence/1/a.txt']),
+            ('at `evidence/19823/runs.txt`)', ['evidence/19823/runs.txt']),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.clp.scan([text]), want)
+
+    def test_it_leaves_repo_paths_urls_and_pr_numbers_alone(self):
+        for text in ('swag/features/livestream/signals.py', 'docs/realtime.md', 'https://github.com/swaglive/swag-server/pull/1',
+                     '#19904', 'The helper lives in `app/evidence/score.py`.'):
+            with self.subTest(text=text):
+                self.assertEqual(self.clp.scan([text]), [])
+
+    def test_scan_covers_every_string_in_the_list(self):
+        self.assertEqual(self.clp.scan(['clean', 'at /Users/me/x', 'also ~/.pi/y']), ['/Users/me/x', '~/.pi/y'])
+
+    def test_the_cli_exit_codes_and_json(self):
+        clean = self.cli('--text', 'see `swag/a.py` L3')
+        self.assertEqual(clean.returncode, 0)
+        dirty = self.cli('--text', 'in evidence/1/a.txt')
+        self.assertEqual((dirty.returncode, dirty.stderr.strip()), (1, '--text: evidence/1/a.txt'))
+        self.assertEqual(self.cli().returncode, 2)
+        self.assertEqual(self.cli('/nonexistent/file').returncode, 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            note = pathlib.Path(tmp, 'n.md')
+            note.write_text('see reports/reviews/9.md')
+            as_json = json.loads(self.cli('--json', str(note)).stdout)
+        self.assertEqual(as_json, {'ok': False, 'hits': [{'file': str(note), 'match': 'reports/reviews/9.md'}], 'checked': 1})
+
+    def test_a_payload_is_read_as_json_so_a_path_after_a_newline_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            review = pathlib.Path(tmp, '9.review.json')
+            review.write_text(json.dumps({'commit_id': 'a', 'comments': [{'body': 'ok'}, {'body': 'line\nevidence/9/x.txt'}]}))
+            done = self.cli('--payload', str(review))
+        self.assertEqual((done.returncode, done.stderr.strip().split(': ')[-1]), (1, 'evidence/9/x.txt'))
+
+    def test_a_payload_with_null_comments_or_body_is_clean_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            review = pathlib.Path(tmp, '9.review.json')
+            review.write_text(json.dumps({'commit_id': 'a', 'body': None, 'comments': None}))
+            self.assertEqual(self.cli('--payload', str(review)).returncode, 0)
+
+    def test_check_draft_shares_the_pattern(self):
+        import check_draft
+        self.assertIs(check_draft.LOCAL_ONLY, self.clp.LOCAL_ONLY)
+
+
+class PostGuardPayload(unittest.TestCase):
+    """The guard's last check runs on the payload the POST sends, after the pin: a stale payload with a local path stops."""
+
+    TEMPLATE = (HERE / 'post_guard.template.sh').read_text()
+    PIN = 'shasum -a 256 -c $D.approved.sha256'
+
+    def guard(self, payloads, template=None):
+        """Run the template's payload check on its own, in a dir holding the given payload files."""
+        template = template or self.TEMPLATE
+        snippet = template[template.index('PAYLOADS='):template.index('echo "guards passed')]
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, payload in payloads.items():
+                pathlib.Path(tmp, name).write_text(json.dumps(payload))
+            script = f'set -u; D=9; V2={HERE}; fail() {{ echo "ABORT: $*"; exit 1; }}\n{snippet}\necho passed\n'
+            return subprocess.run(['bash', '-c', script], cwd=tmp, capture_output=True, text=True)
+
+    def review(self, body='Clean body.', inline='Clean inline.'):
+        return {'commit_id': 'a' * 40, 'event': 'COMMENT', 'body': body, 'comments': [{'path': 'a.py', 'line': 3, 'body': inline}]}
+
+    def test_it_runs_after_the_pin_check_and_before_guards_passed(self):
+        order = [self.TEMPLATE.index(s) for s in (self.PIN, 'check_local_paths.py', 'echo "guards passed')]
+        self.assertEqual(order, sorted(order))
+
+    def test_a_clean_payload_and_clean_replies_pass(self):
+        done = self.guard({'9.review.json': self.review(), '9.reply-5.json': {'body': 'Thanks, fixed.'}})
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, 'passed'))
+
+    def test_a_local_path_in_the_body_stops_the_post(self):
+        done = self.guard({'9.review.json': self.review(body='Run log in evidence/9/runs.txt.')})
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('ABORT: the payload cites paths only this machine has: ', done.stdout)
+        self.assertIn('evidence/9/runs.txt.', done.stdout)
+
+    def test_a_local_path_in_an_inline_comment_stops_the_post(self):
+        done = self.guard({'9.review.json': self.review(inline='See /tmp/rv/post/9.review.json.')})
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('/tmp/rv/post/9.review.json.', done.stdout)
+
+    def test_a_local_path_in_a_reply_stops_the_post(self):
+        done = self.guard({'9.review.json': self.review(), '9.reply-5.json': {'body': 'ran it in /Users/me/Works/x'}})
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('/Users/me/Works/x', done.stdout)
+
+    def test_an_unreadable_payload_stops_the_post_too(self):
+        done = self.guard({'9.review.json': 'not a review'})
+        self.assertEqual(done.returncode, 1)
+
+    def test_without_the_check_the_same_payload_passes(self):
+        """The revert: drop the guard's line and the dirty payload goes through, so the tests above fail for the right reason."""
+        without = '\n'.join(line for line in self.TEMPLATE.split('\n') if not line.startswith('LOCAL='))
+        done = self.guard({'9.review.json': self.review(body='Run log in evidence/9/runs.txt.')}, template=without)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, 'passed'))
+
+
 if __name__ == '__main__':
     unittest.main()

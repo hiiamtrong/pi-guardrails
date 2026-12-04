@@ -82,3 +82,53 @@ test("click copies the row's block, ignores clicks outside the rows, and resets 
 	await new Promise((r) => setTimeout(r));
 	assert.match(comp.render(80)[0], /^\[ Copy \]/);
 });
+
+test("empty input: empty content, empty fences and whitespace-only blocks add nothing", () => {
+	const { h, entries } = load();
+	h.message_end({ message: { role: "assistant", content: "" } });
+	h.message_end({ message: { role: "assistant", content: [] } });
+	h.message_end(reply("```\n```\n<copy>\n  \n</copy>"));
+	h.agent_settled({});
+	assert.equal(entries.length, 0);
+});
+
+test("missing input: non-text parts and a saved entry without data are tolerated", async () => {
+	const { h, entries } = load();
+	h.message_end({ message: { role: "assistant", content: [{ type: "toolCall", name: "bash" }, { type: "text", text: "```\nA\n```" }] } });
+	h.message_end({ message: { role: "assistant", content: "```\nS\n```" } });
+	h.agent_settled({});
+	assert.deepEqual(entries[0].data.blocks, ["S"], "a string content is read as text too");
+
+	const noData = load([{ type: "custom", customType: "copy-blocks" }]);
+	await noData.h.cmd.handler("1", noData.ctx);
+	assert.equal(noData.notes[0], "No block 1 (have 0)");
+});
+
+test("zero and negative numbers: /copyblock 0 falls back to block 1, a negative number is refused", async () => {
+	const copied: string[] = [];
+	const { h, notes, ctx } = load([saved("A", "B")], async (t) => void copied.push(t));
+	await h.cmd.handler("0", ctx);
+	assert.deepEqual(copied, ["A"]);
+	await h.cmd.handler("-1", ctx);
+	assert.equal(notes[1], "No block -1 (have 2)");
+	assert.deepEqual(copied, ["A"], "nothing more was copied");
+});
+
+test("a click above the first row (negative y) is ignored", () => {
+	const { h } = load([], async () => assert.fail("must not copy"));
+	const comp = h.renderer({ data: { blocks: ["A"] } }, {}, { fg: (_: string, s: string) => s });
+	assert.equal(comp.handleMouse({ type: "click", button: "left", y: -1 }), undefined);
+});
+
+test("repeated items: identical blocks each get a row, and a later reply replaces earlier pending blocks", () => {
+	const { h, entries } = load();
+	h.message_end(reply("```\nsame\n```\n```\nsame\n```"));
+	h.agent_settled({});
+	assert.deepEqual(entries[0].data.blocks, ["same", "same"]);
+
+	h.message_end(reply("```\nfirst\n```"));
+	h.message_end(reply("```\nsecond\n```"));
+	h.message_end(reply("plain text, no block"));
+	h.agent_settled({});
+	assert.deepEqual(entries[1].data.blocks, ["second"], "the last reply with blocks wins, and a later block-less reply does not clear it");
+});

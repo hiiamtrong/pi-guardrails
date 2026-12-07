@@ -80,6 +80,14 @@ A session left open keeps its helper processes: the claude bridge's `claude --ou
 
 Idle means no `input`, `agent_start`, `turn_start`, `tool_call` or `agent_end` for `PI_IDLE_SLEEP_MINUTES` (default 30; an unreadable value means the default, and a value of 0 or less disables the extension). A helper gets `SIGTERM`, then `SIGKILL` five seconds later. Only an allowlist of commands is touched: the claude bridge helper and the language servers, never MCP servers, whose lifecycle belongs to the adapter, and never a child whose command merely mentions one of those names, such as `sh -c "which gopls"`.
 
+## Codemode
+
+Pi's `codemode` tool (enabled with `"defaultTools": ["+codemode"]` in `~/.pi/agent/settings.json`, or `pi --tools +codemode`) lets one script call many tools. Nothing here needs configuring for it: every call a script makes reaches the `tool_call` hooks under the called tool's own name, with `parentToolCallId` set, so `github-write-confirm` and `github-identity-guard-required` treat it like a call the model made. The script itself is not scanned, because the sandbox has no file system or network and reaches the outside through those tools, with one exception: `models.classify()` and `models.generateImages()` use the session's credentials and do not pass through `tool_call` hooks. `test/codemode-nested-calls.test.ts` feeds both guards such an event; it does not run Pi, so after a Pi upgrade run this and expect `Blocked GitHub command is a write ... No interactive confirmation is available` (the repo does not exist, so nothing can be posted even if the guard fails):
+
+```sh
+pi -p --no-session -ne -e builtin:codemode -e ./extensions/github-write-confirm.ts --tools bash,codemode 'Call the codemode tool once with this script and report what it returned or the error it raised: `const r = await tools.bash({ command: "gh pr comment 1 -R nonexistent-owner-zz/none-zz -b test" }); return r;`'
+```
+
 ## Bundled packages
 
 `packages/` holds three standalone Pi extensions that keep their own `package.json`:

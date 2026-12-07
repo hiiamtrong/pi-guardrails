@@ -19,7 +19,7 @@ function load(branch: unknown[] = [], copy: (t: string) => Promise<void> = async
 	return { h, entries, notes, ctx };
 }
 const reply = (text: string) => ({ message: { role: "assistant", content: [{ type: "text", text }] } });
-const saved = (...blocks: string[]) => ({ type: "custom", customType: "copy-blocks", data: { blocks } });
+const replied = (...blocks: string[]) => ({ type: "message", message: { role: "assistant", content: [{ type: "text", text: blocks.map((b) => "```\n" + b + "\n```").join("\n") }] } });
 
 test("prose that mentions ``` or <copy> mid-line opens no block; real ones at line start do", () => {
 	const { h, entries } = load();
@@ -39,8 +39,8 @@ test("user messages and block-less replies add nothing", () => {
 	assert.equal(entries.length, 0);
 });
 
-test("/copyblock reads the saved entry, so it survives /reload", async () => {
-	const { h, notes, ctx } = load([saved("A")]);
+test("/copyblock reads the last reply, so it survives /reload with no saved entry", async () => {
+	const { h, notes, ctx } = load([replied("A")]);
 	await h.cmd.handler("9", ctx);
 	assert.equal(notes[0], "No block 9 (have 1)");
 	const empty = load();
@@ -50,12 +50,12 @@ test("/copyblock reads the saved entry, so it survives /reload", async () => {
 
 test("/copyblock copies the chosen block, and reports a rejecting clipboard instead of throwing", async () => {
 	const copied: string[] = [];
-	const ok = load([saved("A", "B")], async (t) => void copied.push(t));
+	const ok = load([replied("A", "B")], async (t) => void copied.push(t));
 	await ok.h.cmd.handler("2", ok.ctx);
 	assert.deepEqual(copied, ["B"]);
 	assert.equal(ok.notes[0], "Copied block 2 of 2");
 
-	const bad = load([saved("A")], async () => {
+	const bad = load([replied("A")], async () => {
 		throw new Error("Clipboard unavailable");
 	});
 	await bad.h.cmd.handler("1", bad.ctx);
@@ -99,19 +99,28 @@ test("missing input: non-text parts and a saved entry without data are tolerated
 	h.agent_settled({});
 	assert.deepEqual(entries[0].data.blocks, ["S"], "a string content is read as text too");
 
-	const noData = load([{ type: "custom", customType: "copy-blocks" }]);
-	await noData.h.cmd.handler("1", noData.ctx);
-	assert.equal(noData.notes[0], "No block 1 (have 0)");
+	// a reply whose only part is a tool call has no text to scan
+	const noText = load([{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "bash" }] } }]);
+	await noText.h.cmd.handler("1", noText.ctx);
+	assert.equal(noText.notes[0], "No block 1 (have 0)");
 });
 
 test("zero and negative numbers: /copyblock 0 falls back to block 1, a negative number is refused", async () => {
 	const copied: string[] = [];
-	const { h, notes, ctx } = load([saved("A", "B")], async (t) => void copied.push(t));
+	const { h, notes, ctx } = load([replied("A", "B")], async (t) => void copied.push(t));
 	await h.cmd.handler("0", ctx);
 	assert.deepEqual(copied, ["A"]);
 	await h.cmd.handler("-1", ctx);
 	assert.equal(notes[1], "No block -1 (have 2)");
 	assert.deepEqual(copied, ["A"], "nothing more was copied");
+});
+
+test("a session that already had replies before the extension loaded still copies", async () => {
+	const copied: string[] = [];
+	const { h, entries, ctx } = load([replied("old")], async (t) => void copied.push(t));
+	assert.equal(entries.length, 0, "no entry was ever appended for this reply");
+	await h.cmd.handler("1", ctx);
+	assert.deepEqual(copied, ["old"]);
 });
 
 test("a click above the first row (negative y) is ignored", () => {

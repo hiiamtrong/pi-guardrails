@@ -7,6 +7,7 @@ type ExtensionAPI = {
 
 // Fences and <copy> tags must start a line: prose mentioning them would otherwise open a fake block.
 const BLOCK = /^```[^\n]*\n([\s\S]*?)^```|^<copy>([\s\S]*?)^<\/copy>/gm;
+const blocksOf = (text: string) => [...text.matchAll(BLOCK)].map((x) => (x[1] ?? x[2]).trim()).filter(Boolean);
 
 // The name is held in a variable so a plain checkout (no pi install) still typechecks; pi provides the package at runtime.
 const PI_PACKAGE = "@earendil-works/pi-coding-agent";
@@ -19,7 +20,7 @@ export default function (pi: ExtensionAPI, copy: (text: string) => Promise<void>
 		const m = event.message;
 		if (m.role !== "assistant") return;
 		const text: string = typeof m.content === "string" ? m.content : m.content.map((p: any) => (p.type === "text" ? p.text : "")).join("");
-		const blocks = [...text.matchAll(BLOCK)].map((x) => (x[1] ?? x[2]).trim()).filter(Boolean);
+		const blocks = blocksOf(text);
 		if (blocks.length) pending = blocks;
 	});
 
@@ -32,13 +33,17 @@ export default function (pi: ExtensionAPI, copy: (text: string) => Promise<void>
 	});
 
 	// Mouse events only reach components in fullscreen tuiMode, so this is the regular-mode path.
-	// Reads the saved entry, not memory: in-memory state is lost on /reload and /resume.
+	// Reads the last reply from the session, not memory: in-memory state is lost on /reload, and a session
+	// that already had replies before this extension loaded still works.
 	pi.registerCommand("copyblock", {
-		description: "Copy block N (default 1) of the latest assistant message that had blocks",
+		description: "Copy block N (default 1) of the last assistant reply that had blocks",
 		handler: async (args, ctx) => {
 			const n = Number.parseInt(args, 10) || 1;
-			const entry = ctx.sessionManager.getBranch().findLast((e: any) => e.type === "custom" && e.customType === "copy-blocks");
-			const blocks: string[] = entry?.data?.blocks ?? [];
+			const branch: any[] = ctx.sessionManager.getBranch();
+			// target is ES2022, so no findLast; the branch is one session long, so filtering is cheap.
+			const reply = branch.filter((e) => e.type === "message" && e.message?.role === "assistant").pop();
+			const content = reply?.message.content ?? [];
+			const blocks = blocksOf(typeof content === "string" ? content : content.map((p: any) => (p.type === "text" ? p.text : "")).join(""));
 			if (!blocks[n - 1]) return ctx.ui.notify(`No block ${n} (have ${blocks.length})`, "error");
 			try {
 				await copy(blocks[n - 1]);

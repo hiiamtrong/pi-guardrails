@@ -106,6 +106,9 @@ const DEFAULT_ROUTERS = new Map<string, Plan>([
 const QUOTA_ERROR =
   /(?<![a-z0-9])429(?![a-z0-9])|rate.?limit|quota|usage.?limit|insufficient_quota|out of budget|billing|"code"\s*:\s*"?1308(?![0-9])/i;
 const OVERLOAD_ERROR = /overload|capacity|server_busy|high demand/i;
+// A dropped connection says nothing about the plan, so it gets one grace retry before the model is benched briefly.
+const TRANSPORT_ERROR =
+  /ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EAI_AGAIN|socket hang up|connection (dropped|reset|refused|error|closed)|fetch failed|stream error/i;
 // The plan behind the provider is spent, so its other models fail the same way; Pi never retries these (Go, Free, billing).
 const PLAN_EXHAUSTED =
   /usage.?limit|insufficient_quota|out of budget|billing|available balance|quota exceeded|"code"\s*:\s*"?1308(?![0-9])/i;
@@ -123,6 +126,7 @@ const DOWNGRADE_MIN_PROBABILITY = 0.8;
 const CONTEXT_USER_MESSAGES = 3;
 const benched = new Map<string, number>();
 let lastPlans = new Map<string, PlanWindow>();
+const RESUME_BUDGET_MS = 60_000;
 let warnedNoClassifier = false;
 
 type BenchScope = { path: string; profile: string; accounts: Map<string, string> };
@@ -205,9 +209,16 @@ export function benchFor(error: string, window: PlanWindow = "5h"): { model: num
 
 const windowOf = (provider: string | undefined) => (provider && lastPlans.get(provider)) || "5h";
 
-async function bench(scope: BenchScope, provider: string | undefined, model: string | undefined, error: string): Promise<boolean> {
+async function bench(
+  scope: BenchScope,
+  provider: string | undefined,
+  model: string | undefined,
+  error: string,
+  modelMsOverride?: number,
+): Promise<boolean> {
   if (!provider) return false;
-  const { model: modelMs, plan: planMs } = benchFor(error, windowOf(provider));
+  const { model: modelMsForError, plan: planMs } = benchFor(error, windowOf(provider));
+  const modelMs = modelMsOverride ?? modelMsForError;
   if (!modelMs && !planMs) return false;
   mergeBench(scope.path);
   const now = Date.now();
@@ -360,6 +371,11 @@ export default function (pi: ExtensionAPI) {
   let pendingRetry: typeof lastPick;
   // A turn that never reached the router must not be blamed on the account of an earlier turn.
   let routedThisTurn = false;
+  const dropped = new Map<string, number>();
+  // A resumed turn can fail on the same spent plan again, so one model may only trigger a resume once a minute.
+  const resumedAt = new Map<string, number>();
+  let erroredRef: string | undefined;
+  let skipClassifierOnce = false;
   pi.on("turn_start", () => {
     benchedThisRun = false;
     routedThisTurn = false;
@@ -370,15 +386,24 @@ export default function (pi: ExtensionAPI) {
       ? lastPick
       : undefined;
     routedThisTurn = false;
-    if (!errored) return;
+    skipClassifierOnce = false;
+    if (!errored) {
+      dropped.clear();
+      return;
+    }
     pendingRetry = picked;
+    erroredRef = message.provider && message.model ? `${message.provider}/${message.model}` : undefined;
     benchedThisRun = await bench(picked ? picked.scope : benchScope(), message.provider, message.model, message.errorMessage ?? "");
   });
   // Pi does not retry plan-exhaustion errors, so the run would end here; resume it once the model is benched and route() picks another.
-  // Each resume needs a fresh bench, so the number of resumes is bounded by the models in the config.
   pi.on("agent_before_settle", ({ outcome }) => {
-    if (outcome !== "error" || !benchedThisRun) return;
+    if (outcome !== "error" || !benchedThisRun || !erroredRef) return;
+    // pick() may only find rested models, so a resume without this guard would run the spent plan forever.
+    const now = Date.now();
+    if (now - (resumedAt.get(erroredRef) ?? 0) < RESUME_BUDGET_MS) return;
+    resumedAt.set(erroredRef, now);
     benchedThisRun = false;
+    skipClassifierOnce = true;
     return {
       continue: true,
       entries: [
@@ -411,14 +436,18 @@ export default function (pi: ExtensionAPI) {
         const { classifiers } = config;
         // A router only reaches models of its own plan; a state or failed model of another plan is re-picked.
         const belongs = (ref: string) => vision.includes(ref) || TIERS.some((tier) => tiers[tier].includes(ref));
-        const usable = (ref: string) => {
+        const benchUntil = (model: Model, ref: string) =>
+          Math.max(
+            benched.get(benchKey(scope, model.provider, ref)) ?? 0,
+            benched.get(benchKey(scope, model.provider)) ?? 0,
+          );
+        const resolve = (ref: string) => {
           const model = belongs(ref) ? ctx.modelRegistry.find(...splitRef(ref)) : undefined;
-          return model &&
-            ctx.modelRegistry.hasConfiguredAuth(model) &&
-            (benched.get(benchKey(scope, model.provider, ref)) ?? 0) < Date.now() &&
-            (benched.get(benchKey(scope, model.provider)) ?? 0) < Date.now()
-            ? model
-            : undefined;
+          return model && ctx.modelRegistry.hasConfiguredAuth(model) ? { model, until: benchUntil(model, ref) } : undefined;
+        };
+        const usable = (ref: string) => {
+          const found = resolve(ref);
+          return found && found.until < Date.now() ? found.model : undefined;
         };
         const pick = (tier: Tier, skip?: string): Model => {
           const near = [...TIERS].sort(
@@ -426,13 +455,22 @@ export default function (pi: ExtensionAPI) {
               Math.abs(TIERS.indexOf(a) - TIERS.indexOf(tier)) - Math.abs(TIERS.indexOf(b) - TIERS.indexOf(tier)),
           );
           const candidates: { model: Model; score: number }[] = [];
+          const rested: { model: Model; until: number }[] = [];
           for (const name of near) {
             for (const ref of tiers[name]) {
-              const model = ref !== skip ? usable(ref) : undefined;
-              if (model) candidates.push({ model, score: scoreOf(quota[model.provider]) });
+              const found = ref !== skip ? resolve(ref) : undefined;
+              if (!found) continue;
+              if (found.until < Date.now()) candidates.push({ model: found.model, score: scoreOf(quota[found.model.provider]) });
+              else rested.push(found);
             }
           }
           if (!candidates.length) {
+            // A rest must never block the only turn it has, so run the model that comes back soonest.
+            const soonest = rested.reduce<{ model: Model; until: number } | undefined>(
+              (a, b) => (!a || b.until < a.until ? b : a),
+              undefined,
+            );
+            if (soonest) return soonest.model;
             throw new Error(
               `auto-router: no usable model in ${configPath()} auto/${id}; check /login, the model ids, and whether every model is benched after errors`,
             );
@@ -471,8 +509,22 @@ export default function (pi: ExtensionAPI) {
           const failedOn = retried && retried.provider === model.provider && retried.model === model.id
             ? retried.scope
             : scope;
-          const transient = !await bench(failedOn, model.provider, model.id, request.failed.message.errorMessage ?? "");
+          const errorMessage = request.failed.message.errorMessage ?? "";
+          const planWide = PLAN_EXHAUSTED.test(errorMessage);
+          const failedPlan = quotaPlan(model.provider);
+          const otherUsable = TIERS.some((name) =>
+            (tiers[name] ?? []).some((ref) =>
+              ref !== failed &&
+              usable(ref) !== undefined &&
+              (!planWide || quotaPlan(splitRef(ref)[0]) !== failedPlan),
+            ),
+          );
+          const attempts = TRANSPORT_ERROR.test(errorMessage) ? (dropped.get(failed) ?? 0) + 1 : 0;
+          if (attempts) dropped.set(failed, attempts);
+          const transient = attempts === 1 || !otherUsable ||
+            !await bench(failedOn, model.provider, model.id, errorMessage, attempts ? OVERLOAD_BENCH_MS : undefined);
           if (scope.path !== loadedBenchPath) mergeBench(scope.path);
+          if (!transient) dropped.delete(failed);
           // Transient errors retry on the same model so the prompt cache and thinking signatures stay valid.
           if (transient && belongs(failed)) return route(model, tier);
           const sameAccount = benchKey(failedOn, model.provider) === benchKey(scope, model.provider);
@@ -488,7 +540,8 @@ export default function (pi: ExtensionAPI) {
           const model = pickVision();
           if (model) return route(model, state?.tier ?? "standard");
         }
-        const tier = await classifyTier(request, ctx, classifiers);
+        const tier = skipClassifierOnce && state ? state.tier : await classifyTier(request, ctx, classifiers);
+        skipClassifierOnce = false;
         scope = benchScope();
         mergeBench(scope.path);
         quota = quotaSnapshot();

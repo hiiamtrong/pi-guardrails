@@ -476,6 +476,156 @@ test("a run that ends on a plan-exhaustion error resumes once on another model",
   assert.equal(settle({ outcome: "error" }), undefined);
 });
 
+test("a dropped connection keeps the model once, then moves the run to another provider", async () => {
+  models["net-a/primary"] = { provider: "net-a", id: "primary", input: ["text"] };
+  models["net-b/backup"] = { provider: "net-b", id: "backup", input: ["text"] };
+  const primary = models["net-a/primary"];
+  const config = join(dir, "transport-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: { standard: ["net-a/primary", "net-b/backup"] } } }));
+  const dropped = "API Error: Connection dropped (ECONNRESET)";
+  const retry = (message: string) => def.route(
+    req({ reason: "retry", failed: { model: primary, message: { errorMessage: message } } }),
+    makeCtx().ctx,
+  );
+  await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+    assert.equal((await retry(dropped)).model, primary, "the first drop keeps the prompt cache");
+    assert.equal((await retry(dropped)).model.id, "backup");
+    assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "backup");
+    now += 3 * 60_000;
+    assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "primary");
+    await handlers.turn_end({ message: { role: "assistant", stopReason: "stop", provider: "net-b", model: "backup" } });
+    assert.equal((await retry(dropped)).model, primary, "a working turn restores the grace retry");
+    assert.equal((await retry(dropped)).model.id, "backup");
+  });
+});
+
+test("a one-model router never strands itself by resting its only model", async () => {
+  models["solo-a/only"] = { provider: "solo-a", id: "only", input: ["text"] };
+  const only = models["solo-a/only"];
+  const config = join(dir, "solo-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: {
+    light: ["solo-a/only"],
+    standard: ["solo-a/only"],
+    heavy: ["solo-a/only"],
+  } } }));
+  const dropped = "API Error: Connection dropped (ECONNRESET)";
+  const retry = (message: string) => def.route(
+    req({ reason: "retry", failed: { model: only, message: { errorMessage: message } } }),
+    makeCtx().ctx,
+  );
+  await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+    assert.equal((await retry(dropped)).model, only);
+    assert.equal((await retry(dropped)).model, only, "there is nowhere else to go");
+    assert.equal((await retry("429 rate limit")).model, only);
+    await turnError("solo-a", "only", "429 rate limit");
+    assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model, only, "a rested only model still runs");
+  });
+});
+
+test("a spent plan with no other model stops resuming instead of looping", async () => {
+  const refs = ["loop-a/one", "loop-a/two"];
+  for (const ref of refs) models[ref] = { provider: "loop-a", id: ref.split("/")[1], input: ["text"] };
+  const config = join(dir, "loop-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: { light: refs, standard: refs, heavy: refs } } }));
+  const state = join(dir, "loop-state.json");
+  writeFileSync(state, "{}");
+  const settle = handlers.agent_before_settle as (event: unknown) => { continue: boolean } | undefined;
+  const fail = async (routed: { model: { provider: string; id: string } }) =>
+    handlers.turn_end({
+      message: { role: "assistant", stopReason: "error", errorMessage: "usage limit reached", provider: routed.model.provider, model: routed.model.id },
+    });
+
+  await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+    await withEnv("PI_AUTO_ROUTER_STATE", state, async () => {
+      const ctx = makeCtx().ctx;
+      const first = await def.route(req({ reason: "user" }), ctx);
+      await fail(first);
+      assert.equal(settle({ outcome: "error" })?.continue, true);
+
+      const again = await def.route(req({ reason: "user", state: first.state }), ctx);
+      await fail(again);
+      assert.equal(settle({ outcome: "error" }), undefined, "the same spent plan must not resume forever");
+    });
+  });
+});
+
+test("a plan-wide error only moves when another plan can take the turn", async () => {
+  const refs = ["plan-a/m1", "plan-a/m2"];
+  for (const ref of refs) models[ref] = { provider: "plan-a", id: ref.split("/")[1], input: ["text"] };
+  const first = models["plan-a/m1"];
+  const config = join(dir, "plan-wide-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: { light: refs, standard: refs, heavy: refs } } }));
+  const state = join(dir, "plan-wide-state.json");
+  writeFileSync(state, "{}");
+
+  await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+    await withEnv("PI_AUTO_ROUTER_STATE", state, async () => {
+      const routed = await def.route(
+        req({ reason: "retry", failed: { model: first, message: { errorMessage: "usage limit reached" } } }),
+        makeCtx().ctx,
+      );
+      assert.equal(routed.model, first, "the sibling belongs to the same spent plan");
+      assert.deepEqual(Object.keys(JSON.parse(readFileSync(state, "utf8"))), [], "nothing is rested without another plan");
+    });
+  });
+});
+
+test("a spent plan may resume again after a minute", async () => {
+  const refs = ["resume-a/one", "resume-a/two"];
+  for (const ref of refs) models[ref] = { provider: "resume-a", id: ref.split("/")[1], input: ["text"] };
+  const config = join(dir, "resume-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: { light: refs, standard: refs, heavy: refs } } }));
+  const state = join(dir, "resume-state.json");
+  writeFileSync(state, "{}");
+  const settle = handlers.agent_before_settle as (event: unknown) => { continue: boolean } | undefined;
+  const failOn = (model: { provider: string; id: string }) =>
+    handlers.turn_end({ message: { role: "assistant", stopReason: "error", errorMessage: "usage limit reached", provider: model.provider, model: model.id } });
+
+  await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+    await withEnv("PI_AUTO_ROUTER_STATE", state, async () => {
+      const routed = await def.route(req({ reason: "user" }), makeCtx().ctx);
+      await failOn(routed.model);
+      assert.equal(settle({ outcome: "error" })?.continue, true);
+
+      now += 61_000;
+      await failOn(routed.model);
+      assert.equal(settle({ outcome: "error" })?.continue, true, "the guard expires, so a later turn can move again");
+    });
+  });
+});
+
+test("when every model is rested, the one back soonest runs", async () => {
+  models["soon-a/far"] = { provider: "soon-a", id: "far", input: ["text"] };
+  models["soon-b/near"] = { provider: "soon-b", id: "near", input: ["text"] };
+  const config = join(dir, "soonest-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: {
+    light: ["soon-a/far", "soon-b/near"],
+    standard: ["soon-a/far", "soon-b/near"],
+    heavy: ["soon-a/far", "soon-b/near"],
+  } } }));
+
+  await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+    await turnError("soon-a", "far", "429 rate limit");
+    await turnError("soon-b", "near", "overloaded");
+    assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "near");
+  });
+});
+
+test("a switch resume keeps its tier without another classifier call", async () => {
+  const made = makeCtx({ configured: ["typesafe"], probabilities: { light: 1 } });
+  await turnError("claude-bridge", "claude-sonnet-5-5", "429 rate limit");
+  const settle = handlers.agent_before_settle as (event: unknown) => { continue: boolean } | undefined;
+  assert.equal(settle({ outcome: "error" })?.continue, true);
+
+  const state = { tier: "heavy", model: "opencode-go/glm-5.3" };
+  const resumed = await def.route(req({ reason: "user", state }), made.ctx);
+  assert.equal(made.calls.length, 0, "no classifier round trip before the new model starts");
+  assert.equal(resumed.state.tier, "heavy");
+
+  await def.route(req({ reason: "user", state: resumed.state }), made.ctx);
+  assert.equal(made.calls.length, 1, "the next user turn is classified again");
+});
+
 test("a vision entry outside every tier still takes the image turn", async () => {
   const config = join(dir, "vision-only.json");
   writeFileSync(config, JSON.stringify({ router: { vision: ["opencode-go/kimi-k3.1-pro"] } }));

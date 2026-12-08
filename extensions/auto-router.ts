@@ -85,21 +85,15 @@ const DEFAULT_TIERS: Record<Tier, string[]> = {
   standard: ["claude-bridge/claude-sonnet-5-5", "opencode-go/kimi-k3.1-pro"],
   heavy: ["claude-bridge/claude-opus-5-5", "opencode-go/glm-5.3"],
 };
-// The Anthropic-only router keeps its own tiers, so a Claude plan never falls back to a model of another subscription.
-const DEFAULT_ANTHROPIC_TIERS: Record<Tier, string[]> = {
-  light: ["claude-bridge/claude-haiku-5-5"],
-  standard: ["claude-bridge/claude-sonnet-5-5"],
-  heavy: ["claude-bridge/claude-opus-5-5"],
-};
+// The Anthropic-only router comes from an `anthropic` block in the config, so it never falls back to another plan.
 const DEFAULT_CLASSIFIERS = ["typesafe/jev-latest", "openrouter/~typesafe/jev-latest", "opencode/jev-1.13-free"];
 
 type Plan = { tiers: Record<Tier, string[]>; vision: string[] };
 type Config = { classifiers: string[]; routers: Map<string, Plan>; plans: Map<string, PlanWindow> };
 const EMPTY_TIERS: Record<Tier, string[]> = { light: [], standard: [], heavy: [] };
-// Every top-level block except classifiers is a router, auto/<key>; router and anthropic exist even when the file omits them.
+// Every top-level block except classifiers and plans is a router, auto/<key>; router exists even when the file omits it.
 const DEFAULT_ROUTERS = new Map<string, Plan>([
   ["router", { tiers: DEFAULT_TIERS, vision: [] }],
-  ["anthropic", { tiers: DEFAULT_ANTHROPIC_TIERS, vision: ["claude-bridge/claude-sonnet-5-5"] }],
 ]);
 
 // Pi retries only transient errors; plan-exhaustion errors end the turn, so both lists are also checked at turn_end.

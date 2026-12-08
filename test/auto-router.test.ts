@@ -8,8 +8,23 @@ import { promisify } from "node:util";
 import { refreshQuota } from "../packages/quota/quota.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "auto-router-"));
+// The Claude-only router now comes from this block, the same way a user configures it.
+const baseConfig = join(dir, "base.json");
+writeFileSync(
+  baseConfig,
+  JSON.stringify({
+    anthropic: {
+      tiers: {
+        light: ["claude-bridge/claude-haiku-5-5"],
+        standard: ["claude-bridge/claude-sonnet-5-5"],
+        heavy: ["claude-bridge/claude-opus-5-5"],
+      },
+      vision: ["claude-bridge/claude-sonnet-5-5"],
+    },
+  }),
+);
 process.env.PI_CODING_AGENT_DIR = join(dir, "default-profile");
-process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
 process.env.PI_AUTO_ROUTER_STATE = join(dir, "state.json");
 process.env.PI_QUOTA_AUTH = join(dir, "no-auth.json");
 const { default: ext, benchFor, classifyTier, loadConfig } = await import("../extensions/auto-router.ts");
@@ -219,13 +234,9 @@ test("image turn goes to the first heavy model that accepts images, next text tu
 
 test("loadConfig: missing file gives defaults, bad shapes throw", () => {
   const defaults = loadConfig(join(dir, "none.json"));
-  assert.deepEqual([...defaults.routers.keys()], ["router", "anthropic"]);
+  assert.deepEqual([...defaults.routers.keys()], ["router"]);
   assert.equal(defaults.routers.get("router")?.tiers.light[0], "claude-bridge/claude-haiku-5-5");
-  assert.deepEqual(defaults.routers.get("anthropic")?.tiers, {
-    light: ["claude-bridge/claude-haiku-5-5"],
-    standard: ["claude-bridge/claude-sonnet-5-5"],
-    heavy: ["claude-bridge/claude-opus-5-5"],
-  });
+  assert.equal(defaults.routers.get("anthropic"), undefined, "the Claude-only router comes from its block");
   const bad = join(dir, "bad.json");
   const cases: [string, RegExp][] = [
     [JSON.stringify({ tiers: { standard: ["a/b"] } }), /router block/],
@@ -361,7 +372,7 @@ test("a tier change re-picks even when the previous model is listed in both tier
     );
     assert.equal(same.model.id, "kimi-k3.1-pro");
   } finally {
-    process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+    process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
   }
 });
 
@@ -635,7 +646,7 @@ test("a vision entry outside every tier still takes the image turn", async () =>
     const r = await def.route(req({ reason: "user", messages: image }), makeCtx().ctx);
     assert.equal(r.model.id, "kimi-k3.1-pro");
   } finally {
-    process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+    process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
   }
 });
 
@@ -654,25 +665,25 @@ test("every top-level block registers its own auto/<key> router, and an empty on
       on: () => {},
       registerCommand: () => {},
     } as never);
-    assert.deepEqual(registered, ["router", "anthropic", "openai"]);
+    assert.deepEqual(registered, ["router", "openai"]);
     assert.deepEqual(loadConfig(config).routers.get("openai")?.tiers.light, []);
     await assert.rejects(openai!.route(req({ reason: "user" }), makeCtx().ctx), /no usable model in .*auto\/openai/);
   } finally {
-    process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+    process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
   }
 });
 
-test("a broken config file does not stop startup: router and anthropic register, the turn reports the error", async () => {
+test("a broken config file does not stop startup: only the built-in router registers, the turn reports the error", async () => {
   const config = join(dir, "broken.json");
   writeFileSync(config, "{");
   process.env.PI_AUTO_ROUTER_CONFIG = config;
   try {
     const registered: Def[] = [];
     ext({ registerVirtualModel: (d: Def) => registered.push(d), on: () => {}, registerCommand: () => {} } as never);
-    assert.deepEqual(registered.map((d) => d.id), ["router", "anthropic"]);
+    assert.deepEqual(registered.map((d) => d.id), ["router"]);
     await assert.rejects(registered[0].route(req({ reason: "user" }), makeCtx().ctx), /invalid/);
   } finally {
-    process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+    process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
   }
 });
 
@@ -716,7 +727,7 @@ test("anthropic router: an image turn stays on Claude, and the default vision li
   assert.equal(r.model.id, "claude-sonnet-5-5");
 });
 
-test("anthropic router: its own tier lists override the shared ones", async () => {
+test("anthropic router: its own tiers stay separate from router's", async () => {
   const config = join(dir, "anthropic-tiers.json");
   writeFileSync(
     config,
@@ -727,7 +738,7 @@ test("anthropic router: its own tier lists override the shared ones", async () =
     const made = makeCtx({ configured: ["typesafe"], probabilities: { heavy: 1 } });
     assert.equal((await routeAnth({ reason: "user" }, made)).model.id, "claude-sonnet-5-5");
   } finally {
-    process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+    process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
   }
 });
 
@@ -778,7 +789,7 @@ test("a spent monthly plan is skipped for hours, so the run continues on the oth
     now += 2 * 60 * 60_000;
     assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "kimi-k3.1-pro");
   } finally {
-    process.env.PI_AUTO_ROUTER_CONFIG = join(dir, "none.json");
+    process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
   }
 });
 

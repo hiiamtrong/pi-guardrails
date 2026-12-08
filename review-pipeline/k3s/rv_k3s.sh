@@ -165,8 +165,9 @@ fi
 # The whole worktree goes up (the image only holds the dependencies); COPYFILE_DISABLE keeps macOS ._ files out.
 # The image holds the tree it was built from and a kept pod the last tree: everything but the dependencies goes before this tree lands,
 # so a file this tree does not have (a module the PR deleted, a migration only the base branch has) is not there to import or apply.
-UNPACK="sh -c 'cd $RV_WORKDIR && find . -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} + && tar -x -o -C $RV_WORKDIR'"
-COPYFILE_DISABLE=1 tar -C "$WT" -c --no-xattrs --exclude=./.git --exclude=./.venv --exclude=./reports --exclude=./node_modules --exclude=__pycache__ --exclude=.pytest_cache . \
+UNPACK="sh -c 'cd $RV_WORKDIR && find . -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} + && tar -xz -o -C $RV_WORKDIR'"
+# gzip: the link to the node is a relay at about 170 KB/s, so the raw 28 MB tree took minutes; gzip brings it to about 6.6 MB.
+COPYFILE_DISABLE=1 tar -C "$WT" -cz --no-xattrs --exclude=./.git --exclude=./.venv --exclude=./reports --exclude=./node_modules --exclude=__pycache__ --exclude=.pytest_cache . \
   | "${SSH[@]}" "kubectl -n $NS exec -i $POD -c runner -- $UNPACK" \
   || { echo "ABORT: không chép được mã PR vào pod $POD" >&2; exit 125; }
 

@@ -1,8 +1,13 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import lockfile from "proper-lockfile";
 import {
   isSpent,
+  piAgentDir,
+  quotaAccountScopes,
+  quotaPlan,
   quotaSnapshot,
   refreshQuota,
   reportQuota,
@@ -53,7 +58,7 @@ type TurnEnd = {
 type BeforeSettle = { outcome: string };
 type ExtensionAPI = {
   on: {
-    (event: "turn_end", handler: (event: TurnEnd) => void): void;
+    (event: "turn_end", handler: (event: TurnEnd) => Promise<void>): void;
     (event: "turn_start", handler: () => void): void;
     (event: "agent_before_settle", handler: (event: BeforeSettle) => unknown): void;
   };
@@ -120,38 +125,68 @@ const benched = new Map<string, number>();
 let lastPlans = new Map<string, PlanWindow>();
 let warnedNoClassifier = false;
 
-const statePath = () =>
-  process.env.PI_AUTO_ROUTER_STATE ?? join(homedir(), ".pi", "agent", "auto-router-state.json");
+type BenchScope = { path: string; profile: string; accounts: Map<string, string> };
+function benchScope(): BenchScope {
+  const dir = piAgentDir();
+  return {
+    path: resolve(process.env.PI_AUTO_ROUTER_STATE ?? join(dir, "auto-router-state.json")),
+    profile: createHash("sha256").update(dir).digest("hex"),
+    accounts: quotaAccountScopes(),
+  };
+}
+const benchKey = (scope: BenchScope, provider: string, ref = provider): string =>
+  `${scope.profile}:${scope.accounts.get(quotaPlan(provider)) ?? ""}:${ref}`;
+let loadedBenchPath: string | undefined;
 
-// Another process writes the same file, so every turn merges it in and keeps the later expiry. A cache that is missing
-// (ENOENT), unreadable (EACCES, EISDIR) or half-written is ignored: it must never fail a turn.
-function mergeBench(): void {
-  let raw: string;
+function readBench(path: string): [string, number][] {
   try {
-    raw = readFileSync(statePath(), "utf8");
+    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return Object.entries(value).filter((entry): entry is [string, number] =>
+        typeof entry[1] === "number" && Number.isFinite(entry[1]));
+    }
   } catch {
-    return;
+    // Routing must also work when the optional state file cannot be read.
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  return [];
+}
+
+function mergeEntries(target: Map<string, number>, entries: Iterable<[string, number]>): void {
   const now = Date.now();
-  for (const [key, until] of Object.entries(parsed)) {
-    if (typeof until === "number" && until > now && until > (benched.get(key) ?? 0)) benched.set(key, until);
+  for (const [key, until] of target) if (until <= now) target.delete(key);
+  for (const [key, until] of entries) {
+    if (until > now && until > (target.get(key) ?? 0)) target.set(key, until);
   }
 }
 
-function saveBench(): void {
-  const now = Date.now();
-  for (const [key, until] of benched) if (until <= now) benched.delete(key);
+function mergeBench(path: string): void {
+  if (path !== loadedBenchPath) {
+    benched.clear();
+    loadedBenchPath = path;
+  }
+  mergeEntries(benched, readBench(path));
+}
+
+async function saveBench(path: string, updates: [string, number][]): Promise<void> {
   try {
-    writeFileSync(statePath(), JSON.stringify(Object.fromEntries(benched)));
+    // proper-lockfile is async and reaps stale locks; packages/claude-memory has a sync lock for its own store.
+    const release = await lockfile.lock(path, { realpath: false, retries: { retries: 20, minTimeout: 10, maxTimeout: 50 } });
+    try {
+      const latest = new Map(readBench(path));
+      mergeEntries(latest, updates);
+      // The lock protects writers; the rename keeps unlocked readers from seeing partial JSON.
+      const temp = `${path}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temp, JSON.stringify(Object.fromEntries(latest)), { flag: "wx", mode: 0o600 });
+        renameSync(temp, path);
+      } finally {
+        rmSync(temp, { force: true });
+      }
+    } finally {
+      await release();
+    }
   } catch {
-    // shortcut: the cache is an optimisation; a read-only home must not break routing.
+    // shortcut: the cache is an optimisation; a read-only home or busy lock must not break routing.
   }
 }
 
@@ -170,13 +205,17 @@ export function benchFor(error: string, window: PlanWindow = "5h"): { model: num
 
 const windowOf = (provider: string | undefined) => (provider && lastPlans.get(provider)) || "5h";
 
-// A provider-wide bench is keyed by the bare provider name, which never contains "/" like a model ref does.
-function bench(provider: string | undefined, model: string | undefined, error: string): boolean {
+async function bench(scope: BenchScope, provider: string | undefined, model: string | undefined, error: string): Promise<boolean> {
+  if (!provider) return false;
   const { model: modelMs, plan: planMs } = benchFor(error, windowOf(provider));
-  if (!modelMs && !(provider && planMs)) return false;
-  if (modelMs) benched.set(`${provider}/${model}`, Date.now() + modelMs);
-  if (provider && planMs) benched.set(provider, Date.now() + planMs);
-  saveBench();
+  if (!modelMs && !planMs) return false;
+  mergeBench(scope.path);
+  const now = Date.now();
+  const updates: [string, number][] = [];
+  if (modelMs && model) updates.push([benchKey(scope, provider, `${provider}/${model}`), now + modelMs]);
+  if (planMs) updates.push([benchKey(scope, provider), now + planMs]);
+  mergeEntries(benched, updates);
+  await saveBench(scope.path, updates);
   return true;
 }
 
@@ -316,12 +355,24 @@ export async function classifyTier(request: Request, ctx: Ctx, classifiers: stri
 
 export default function (pi: ExtensionAPI) {
   let benchedThisRun = false;
+  // The attempt the router picked in this turn, and the errored attempt a retry may still refer to.
+  let lastPick: { provider: string; model: string; scope: BenchScope } | undefined;
+  let pendingRetry: typeof lastPick;
+  // A turn that never reached the router must not be blamed on the account of an earlier turn.
+  let routedThisTurn = false;
   pi.on("turn_start", () => {
     benchedThisRun = false;
+    routedThisTurn = false;
   });
-  pi.on("turn_end", ({ message }) => {
-    if (message.role !== "assistant" || message.stopReason !== "error") return;
-    benchedThisRun = bench(message.provider, message.model, message.errorMessage ?? "");
+  pi.on("turn_end", async ({ message }) => {
+    const errored = message.role === "assistant" && message.stopReason === "error";
+    const picked = routedThisTurn && lastPick && lastPick.provider === message.provider && lastPick.model === message.model
+      ? lastPick
+      : undefined;
+    routedThisTurn = false;
+    if (!errored) return;
+    pendingRetry = picked;
+    benchedThisRun = await bench(picked ? picked.scope : benchScope(), message.provider, message.model, message.errorMessage ?? "");
   });
   // Pi does not retry plan-exhaustion errors, so the run would end here; resume it once the model is benched and route() picks another.
   // Each resume needs a fresh bench, so the number of resumes is bounded by the models in the config.
@@ -348,8 +399,12 @@ export default function (pi: ExtensionAPI) {
       name: id === "router" ? "Auto router" : `Auto router (${id})`,
       thinkingLevels: ["low", "medium", "high", "xhigh"],
       async route(request, ctx): Promise<Route> {
-        mergeBench();
-        const quota = quotaSnapshot();
+        // A retry may refer to the attempt that just errored; any other request makes that attempt stale.
+        const retried = pendingRetry;
+        pendingRetry = undefined;
+        let scope = benchScope();
+        mergeBench(scope.path);
+        let quota = quotaSnapshot();
         const config = loadConfig();
         lastPlans = config.plans;
         const { tiers, vision } = config.routers.get(id) ?? { tiers: EMPTY_TIERS, vision: [] };
@@ -360,8 +415,8 @@ export default function (pi: ExtensionAPI) {
           const model = belongs(ref) ? ctx.modelRegistry.find(...splitRef(ref)) : undefined;
           return model &&
             ctx.modelRegistry.hasConfiguredAuth(model) &&
-            (benched.get(ref) ?? 0) < Date.now() &&
-            (benched.get(model.provider) ?? 0) < Date.now()
+            (benched.get(benchKey(scope, model.provider, ref)) ?? 0) < Date.now() &&
+            (benched.get(benchKey(scope, model.provider)) ?? 0) < Date.now()
             ? model
             : undefined;
         };
@@ -399,6 +454,8 @@ export default function (pi: ExtensionAPI) {
         const tierOf = (ref: string): Tier | undefined => TIERS.find((tier) => tiers[tier].includes(ref));
         const state = request.state;
         const route = (model: Model, tier: Tier): Route => {
+          lastPick = { provider: model.provider, model: model.id, scope };
+          routedThisTurn = true;
           const ref = refOf(model);
           // Pi appends a session entry for every new state object, so reuse the current one when nothing changed.
           const next = state?.tier === tier && state.model === ref ? state : { tier, model: ref };
@@ -408,16 +465,18 @@ export default function (pi: ExtensionAPI) {
         if (request.reason === "direct") return { model: pick("light"), thinkingLevel: request.thinkingLevel };
 
         if (request.reason === "retry" && request.failed) {
-          const failed = refOf(request.failed.model);
+          const model = request.failed.model;
+          const failed = refOf(model);
           const tier = state?.tier ?? tierOf(failed) ?? "standard";
-          const transient = !bench(
-            request.failed.model.provider,
-            request.failed.model.id,
-            request.failed.message.errorMessage ?? "",
-          );
+          const failedOn = retried && retried.provider === model.provider && retried.model === model.id
+            ? retried.scope
+            : scope;
+          const transient = !await bench(failedOn, model.provider, model.id, request.failed.message.errorMessage ?? "");
+          if (scope.path !== loadedBenchPath) mergeBench(scope.path);
           // Transient errors retry on the same model so the prompt cache and thinking signatures stay valid.
-          if (transient && belongs(failed)) return route(request.failed.model, tier);
-          return route(pick(tier, failed), tier);
+          if (transient && belongs(failed)) return route(model, tier);
+          const sameAccount = benchKey(failedOn, model.provider) === benchKey(scope, model.provider);
+          return route(pick(tier, sameAccount ? failed : undefined), tier);
         }
 
         // Tool follow-ups keep the model of the turn so the prompt cache stays valid.
@@ -430,19 +489,25 @@ export default function (pi: ExtensionAPI) {
           if (model) return route(model, state?.tier ?? "standard");
         }
         const tier = await classifyTier(request, ctx, classifiers);
+        scope = benchScope();
+        mergeBench(scope.path);
+        quota = quotaSnapshot();
         const previous = request.previous?.model;
         const keep =
           previous && (!state || state.tier === tier) && tiers[tier].includes(refOf(previous))
             ? usable(refOf(previous))
             : undefined;
-        return route(keep ?? pick(tier), tier);
+        if (keep && (utilization(quota[keep.provider]) ?? 0) < SOFT_AT) return route(keep, tier);
+        const preferred = pick(tier);
+        return route(keep && quotaPlan(keep.provider) === quotaPlan(preferred.provider) ? keep : preferred, tier);
       },
     });
 
   pi.registerCommand("quota", {
     description: "Show how much of each subscription's limit is already spent, per window",
     handler: async (_args, ctx) => {
-      ctx.ui.notify(reportQuota(await refreshQuota()), "info");
+      const snapshot = await refreshQuota();
+      ctx.ui.notify(Object.keys(snapshot).length ? reportQuota(snapshot) : "Quota credentials changed during refresh. Run /quota again.", "info");
     },
   });
 

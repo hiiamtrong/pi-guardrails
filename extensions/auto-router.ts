@@ -56,10 +56,12 @@ type TurnEnd = {
   message: { role: string; stopReason?: string; errorMessage?: string; provider?: string; model?: string };
 };
 type BeforeSettle = { outcome: string };
+type CompactFailed = { errorMessage?: string; fromExtension: boolean };
 type ExtensionAPI = {
   on: {
     (event: "turn_end", handler: (event: TurnEnd) => Promise<void>): void;
     (event: "turn_start", handler: () => void): void;
+    (event: "session_compact_failed", handler: (event: CompactFailed, ctx: { model?: { provider: string } }) => Promise<void>): void;
     (event: "agent_before_settle", handler: (event: BeforeSettle) => unknown): void;
   };
   registerCommand: (
@@ -105,7 +107,7 @@ const TRANSPORT_ERROR =
   /ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EAI_AGAIN|socket hang up|connection (dropped|reset|refused|error|closed)|fetch failed|stream error/i;
 // The plan behind the provider is spent, so its other models fail the same way; Pi never retries these (Go, Free, billing).
 const PLAN_EXHAUSTED =
-  /usage.?limit|insufficient_quota|out of budget|billing|available balance|quota exceeded|"code"\s*:\s*"?1308(?![0-9])/i;
+  /usage.?limit|weekly limit|seven_day(?![a-z_])|insufficient_quota|out of budget|billing|available balance|quota exceeded|"code"\s*:\s*"?1308(?![0-9])/i;
 // Plan or region refusals do not clear on their own, so the model stays out for hours.
 const REFUSED_ERROR = /not supported when using|hosted outside|model_not_found/i;
 const REFUSED_BENCH_MS = 6 * 60 * 60_000;
@@ -116,6 +118,35 @@ const OVERLOAD_BENCH_MS = 2 * 60_000;
 const PLAN_WINDOWS = ["5h", "day", "month"] as const;
 type PlanWindow = (typeof PLAN_WINDOWS)[number];
 const PLAN_BENCH_MS: Record<PlanWindow, number> = { "5h": QUOTA_BENCH_MS, day: 2 * 60 * 60_000, month: 6 * 60 * 60_000 };
+// A weekly limit names the moment it lifts ("resets Dec 12 at 2am (Asia/Saigon)"), so the plan waits for that moment, not a guess.
+const WEEKLY_LIMIT = /weekly limit|seven_day(?![a-z_])/i;
+const UNREADABLE_RESET_BENCH_MS = 24 * 60 * 60_000;
+const MAX_WEEK_BENCH_MS = 8 * 24 * 60 * 60_000;
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const RESET_AT = /resets ([a-z]{3})[a-z]* (\d{1,2}) at (\d{1,2})(?::(\d{2}))?\s*([ap])m(?: \(([^)]+)\))?/i;
+function untilReset(error: string, now: number): number | undefined {
+  const found = RESET_AT.exec(error);
+  if (!found) return undefined;
+  const [, month, day, hour, minute = "0", meridiem, zone] = found;
+  const monthIndex = MONTHS.indexOf(month.toLowerCase());
+  if (monthIndex < 0) return undefined;
+  const hours = (Number(hour) % 12) + (meridiem.toLowerCase() === "p" ? 12 : 0);
+  try {
+    const clock = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric",
+    });
+    const year = new Date(now).getUTCFullYear();
+    for (const candidate of [year, year + 1]) {
+      const wall = Date.UTC(candidate, monthIndex, Number(day), hours, Number(minute));
+      const shown = Object.fromEntries(clock.formatToParts(wall).map((part) => [part.type, Number(part.value)]));
+      const at = wall - (Date.UTC(shown.year, shown.month - 1, shown.day, shown.hour, shown.minute) - wall);
+      if (at > now) return at - now <= MAX_WEEK_BENCH_MS ? at - now : undefined;
+    }
+  } catch {
+    // An unknown zone name throws RangeError; the caller falls back to a fixed day.
+  }
+  return undefined;
+}
 const DOWNGRADE_MIN_PROBABILITY = 0.8;
 const CONTEXT_USER_MESSAGES = 3;
 const benched = new Map<string, number>();
@@ -190,7 +221,7 @@ async function saveBench(path: string, updates: [string, number][]): Promise<voi
 
 // `model` is how long that one model stays out; `plan` is how long the whole provider does, because the other models of
 // a spent plan fail the same way.
-export function benchFor(error: string, window: PlanWindow = "5h"): { model: number; plan: number } {
+export function benchFor(error: string, window: PlanWindow = "5h", now = Date.now()): { model: number; plan: number } {
   const model = REFUSED_ERROR.test(error)
     ? REFUSED_BENCH_MS
     : QUOTA_ERROR.test(error)
@@ -198,7 +229,8 @@ export function benchFor(error: string, window: PlanWindow = "5h"): { model: num
       : OVERLOAD_ERROR.test(error)
         ? OVERLOAD_BENCH_MS
         : 0;
-  return { model, plan: PLAN_EXHAUSTED.test(error) ? PLAN_BENCH_MS[window] : 0 };
+  const plan = WEEKLY_LIMIT.test(error) ? (untilReset(error, now) ?? UNREADABLE_RESET_BENCH_MS) : PLAN_BENCH_MS[window];
+  return { model, plan: PLAN_EXHAUSTED.test(error) ? plan : 0 };
 }
 
 const windowOf = (provider: string | undefined) => (provider && lastPlans.get(provider)) || "5h";
@@ -363,6 +395,8 @@ export default function (pi: ExtensionAPI) {
   // The attempt the router picked in this turn, and the errored attempt a retry may still refer to.
   let lastPick: { provider: string; model: string; scope: BenchScope } | undefined;
   let pendingRetry: typeof lastPick;
+  // Compaction runs outside the turn loop, so its failure never reaches turn_end; remember where it ran to bench that model.
+  let lastDirect: typeof lastPick;
   // A turn that never reached the router must not be blamed on the account of an earlier turn.
   let routedThisTurn = false;
   const dropped = new Map<string, number>();
@@ -388,6 +422,14 @@ export default function (pi: ExtensionAPI) {
     pendingRetry = picked;
     erroredRef = message.provider && message.model ? `${message.provider}/${message.model}` : undefined;
     benchedThisRun = await bench(picked ? picked.scope : benchScope(), message.provider, message.model, message.errorMessage ?? "");
+  });
+  pi.on("session_compact_failed", async ({ errorMessage, fromExtension }, ctx) => {
+    const failed = lastDirect;
+    lastDirect = undefined;
+    // A compaction on a plain model never reached route(), so lastDirect would belong to some earlier request.
+    if (failed && errorMessage && !fromExtension && ctx.model?.provider === "auto") {
+      await bench(failed.scope, failed.provider, failed.model, errorMessage);
+    }
   });
   // Pi does not retry plan-exhaustion errors, so the run would end here; resume it once the model is benched and route() picks another.
   pi.on("agent_before_settle", ({ outcome }) => {
@@ -494,7 +536,11 @@ export default function (pi: ExtensionAPI) {
           return { model, thinkingLevel: request.thinkingLevel, state: next };
         };
 
-        if (request.reason === "direct") return { model: pick("light"), thinkingLevel: request.thinkingLevel };
+        if (request.reason === "direct") {
+          const model = pick("light");
+          lastDirect = { provider: model.provider, model: model.id, scope };
+          return { model, thinkingLevel: request.thinkingLevel };
+        }
 
         if (request.reason === "retry" && request.failed) {
           const model = request.failed.model;

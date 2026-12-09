@@ -758,6 +758,85 @@ test("plan windows: a spent monthly plan stays out for hours, a 5h plan for minu
   assert.equal(benchFor("fetch failed", "month").plan, 0);
 });
 
+const weeklyError = "Claude rate limit (seven_day) — resets 2:00:00 AM: You've hit your weekly limit · resets Dec 12 at 2am (Asia/Saigon)";
+
+test("a weekly limit benches the plan until the reset time the message names", () => {
+  const at = Date.UTC(2026, 11, 9, 5, 0);
+  assert.equal(benchFor(weeklyError, "5h", at).plan, Date.UTC(2026, 11, 11, 19, 0) - at);
+  assert.equal(
+    benchFor("You've hit your weekly limit · resets Dec 12 at 3:30pm (America/New_York)", "5h", at).plan,
+    Date.UTC(2026, 11, 12, 20, 30) - at,
+  );
+  assert.equal(benchFor("weekly limit · resets Jan 2 at 12am (UTC)", "5h", Date.UTC(2026, 11, 30)).plan, 3 * 24 * 60 * 60_000);
+  for (const unreadable of [
+    "You've hit your weekly limit",
+    "weekly limit · resets Dec 12 at 2am (Mars/Base)",
+    "weekly limit · resets Mar 1 at 2am (UTC)",
+    "weekly limit · resets Dec 9 at 4am (UTC)",
+    "weekly limit · resets the 12 at 2am (UTC)",
+  ]) assert.equal(benchFor(unreadable, "5h", at).plan, 24 * 60 * 60_000, unreadable);
+  assert.equal(benchFor("Claude rate limit (five_hour) — resets 3pm", "5h", at).plan, 0);
+  for (const type of ["seven_day_opus", "seven_day_sonnet"]) {
+    const error = `Claude rate limit (${type}) — resets 2:00:00 AM: You've hit your limit`;
+    assert.deepEqual(benchFor(error, "5h", at), { model: 30 * 60_000, plan: 0 }, type);
+  }
+});
+
+test("the weekly limit error of a turn skips the whole Claude plan until the reset", async () => {
+  const refs = ["week-t/one", "week-t/two", "week-u/one"];
+  for (const ref of refs) models[ref] = { provider: ref.split("/")[0], id: ref.split("/")[1], input: ["text"] };
+  const config = join(dir, "week-turn-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: { light: refs, standard: refs, heavy: refs } } }));
+  const providerOf = async () => (await def.route(req({ reason: "user" }), makeCtx().ctx)).model.provider;
+  const saved = now;
+  now = Date.UTC(2026, 11, 9, 5, 0);
+  try {
+    await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+      assert.equal(await providerOf(), "week-t");
+      await turnError("week-t", "one", weeklyError);
+      assert.equal(await providerOf(), "week-u", "the other model of the spent plan is skipped too");
+      now = Date.UTC(2026, 11, 11, 19, 1);
+      assert.equal(await providerOf(), "week-t", "back after the reset");
+    });
+  } finally {
+    now = saved;
+  }
+});
+
+test("a compaction that fails on a spent weekly plan benches that plan, so the next one runs elsewhere", async () => {
+  const refs = ["week-a/one", "week-a/two", "week-b/one"];
+  for (const ref of refs) models[ref] = { provider: ref.split("/")[0], id: ref.split("/")[1], input: ["text"] };
+  const config = join(dir, "week-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: { light: refs, standard: refs, heavy: refs } } }));
+  const failed = handlers.session_compact_failed as (event: unknown, ctx: unknown) => Promise<void>;
+  const onRouter = { model: { provider: "auto" } };
+  const onPlainModel = { model: { provider: "week-a" } };
+  const compactionError = `Summarization failed: Claude Code returned an error result: ${weeklyError.split(": ").at(-1)}`;
+  const providerOf = async () => (await def.route(req({ reason: "direct" }), makeCtx().ctx)).model.provider;
+  const saved = now;
+  now = Date.UTC(2026, 11, 9, 5, 0);
+  try {
+    await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+      await failed({ errorMessage: compactionError, fromExtension: false }, onRouter);
+      assert.equal(await providerOf(), "week-a", "a failure with no compaction routed yet benches nothing");
+      await failed({ errorMessage: "Summarization failed: boom", fromExtension: false }, onRouter);
+      assert.equal(await providerOf(), "week-a", "an error that says nothing about the plan benches nothing");
+      await failed({ errorMessage: compactionError, fromExtension: true }, onRouter);
+      assert.equal(await providerOf(), "week-a", "a summary supplied by an extension did not run on the router's model");
+      await failed({ errorMessage: compactionError, fromExtension: false }, onPlainModel);
+      assert.equal(await providerOf(), "week-a", "a compaction on a plain model never reached the router");
+      await failed({ errorMessage: compactionError, fromExtension: false }, onRouter);
+      assert.equal(await providerOf(), "week-b");
+      now = Date.UTC(2026, 11, 11, 18, 0);
+      assert.equal(await providerOf(), "week-b", "still spent an hour before the reset");
+      now = Date.UTC(2026, 11, 11, 19, 1);
+      assert.equal(await providerOf(), "week-a", "back after the reset");
+    });
+  } finally {
+    now = saved;
+  }
+});
+
 test("a spent monthly plan is skipped for hours, so the run continues on the other plan", async () => {
   const config = join(dir, "monthly.json");
   writeFileSync(

@@ -65,7 +65,7 @@ export function shouldUseLazyTools(ctx: ExtensionContext): boolean {
 }
 
 export const LOADER_TOOL = "lazy_tool_search";
-export const DEFAULT_ACTIVE_TOOLS = [LOADER_TOOL, "read", "bash", "edit", "write"];
+export const DEFAULT_ACTIVE_TOOLS = [LOADER_TOOL, "skill_search", "read", "bash", "edit", "write"];
 export const TOOL_LOADING_GUIDELINES = [
   "Use lazy_tool_search with English capability keywords or exact tool names when the active tools cannot perform the task.",
   "After lazy_tool_search succeeds, call the matching tool directly. Do not search again or report it unavailable unless its actual tool result reports an error.",

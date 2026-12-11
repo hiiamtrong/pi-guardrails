@@ -40,8 +40,10 @@ function startHelper() {
   return { child, state, exited };
 }
 
-function load(env: string) {
+function load(env: string, exitEnv?: string) {
   process.env.PI_IDLE_SLEEP_MINUTES = env;
+  if (exitEnv === undefined) delete process.env.PI_IDLE_EXIT_MINUTES;
+  else process.env.PI_IDLE_EXIT_MINUTES = exitEnv;
   const handlers: Record<string, (event: any, ctx?: any) => unknown> = {};
   idleSleep({ on: (event: string, handler: any) => (handlers[event] = handler) });
   return handlers;
@@ -150,4 +152,188 @@ test("PI_IDLE_SLEEP_MINUTES=0 turns the extension off instead of arming a timer 
   const handlers = load("0");
   assert.deepEqual(handlers, {});
   delete process.env.PI_IDLE_SLEEP_MINUTES;
+});
+
+// The exit path prints its resume line from a process "exit" listener; capture it instead of letting the test run print it.
+function captureExitHint() {
+  const originalOnce = process.once;
+  const listeners: (() => void)[] = [];
+  process.once = ((event: string, listener: () => void) => {
+    if (event === "exit") listeners.push(listener);
+    else originalOnce.call(process, event, listener);
+    return process;
+  }) as typeof process.once;
+  return {
+    listeners,
+    restore: () => {
+      process.once = originalOnce;
+    },
+  };
+}
+
+const sessionWith = (shutdown: () => void, file: string | null = "/tmp/s/2026_abc.jsonl") => ({
+  ui: { notify: () => {} },
+  sessionManager: { getSessionFile: () => file },
+  shutdown,
+});
+
+async function until(condition: () => boolean, ms = 3_000) {
+  for (const deadline = Date.now() + ms; !condition() && Date.now() < deadline; ) await wait(20);
+  return condition();
+}
+
+test("PI_IDLE_EXIT_MINUTES shuts the idle session down and prints how to resume it", async () => {
+  const hint = captureExitHint();
+  const originalWrite = process.stderr.write;
+  const printed: string[] = [];
+  process.stderr.write = ((text: string) => {
+    printed.push(text);
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    let shutdowns = 0;
+    const handlers = load("100000", "0.001");
+    handlers.session_start({}, sessionWith(() => shutdowns++));
+    assert.ok(await until(() => shutdowns > 0), "the idle session asks pi to shut down");
+    assert.equal(hint.listeners.length, 1);
+    hint.listeners[0]();
+    assert.match(printed.join(""), /Resume with: pi --session "\/tmp\/s\/2026_abc\.jsonl"/);
+    handlers.session_shutdown({});
+  } finally {
+    process.stderr.write = originalWrite;
+    hint.restore();
+    delete process.env.PI_IDLE_SLEEP_MINUTES;
+    delete process.env.PI_IDLE_EXIT_MINUTES;
+  }
+});
+
+test("the session does not exit while a child the extension does not release is running, and exits once it is gone", async () => {
+  const hint = captureExitHint();
+  const bystander = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+  try {
+    let shutdowns = 0;
+    const handlers = load("100000", "0.01");
+    handlers.session_start({}, sessionWith(() => shutdowns++));
+    await wait(1_500);
+    assert.equal(shutdowns, 0, "a running child keeps the session open");
+
+    bystander.kill("SIGKILL");
+    assert.ok(await until(() => shutdowns > 0), "the next check finds no child and exits");
+    handlers.session_shutdown({});
+  } finally {
+    bystander.kill("SIGKILL");
+    hint.restore();
+    delete process.env.PI_IDLE_SLEEP_MINUTES;
+    delete process.env.PI_IDLE_EXIT_MINUTES;
+  }
+});
+
+test("work in flight pushes the exit deadline out instead of letting it fire mid-turn", async () => {
+  const hint = captureExitHint();
+  try {
+    let shutdowns = 0;
+    const handlers = load("100000", "0.03"); // 1.8 s
+    handlers.session_start({}, sessionWith(() => shutdowns++));
+    await wait(1_200);
+    handlers.tool_call({});
+    await wait(1_200); // 2.4 s in: past the first deadline, before the pushed-out one
+    assert.equal(shutdowns, 0, "the session was working, so it must not be shut down");
+
+    assert.ok(await until(() => shutdowns > 0), "it is shut down once the work stops");
+    handlers.session_shutdown({});
+  } finally {
+    hint.restore();
+    delete process.env.PI_IDLE_SLEEP_MINUTES;
+    delete process.env.PI_IDLE_EXIT_MINUTES;
+  }
+});
+
+// ps takes a moment after the exit timer fires. Activity in that moment belongs to a new idle window, so the old check must not shut down.
+test("activity while the exit check is running cancels that check", async () => {
+  const hint = captureExitHint();
+  try {
+    let shutdowns = 0;
+    let injected = false;
+    const handlers = load("100000", "0.01"); // 0.6 s
+    handlers.session_start(
+      {},
+      {
+        ...sessionWith(() => shutdowns++),
+        // leave() reads the session file right before it runs ps, so this is the moment between the timer firing and ps answering.
+        sessionManager: {
+          getSessionFile: () => {
+            if (!injected) {
+              injected = true;
+              handlers.tool_call({});
+            }
+            return "/tmp/s/2026_abc.jsonl";
+          },
+        },
+      },
+    );
+    await wait(900); // the first deadline (0.6 s) has passed and its ps has answered
+    assert.equal(shutdowns, 0, "the check that saw activity must not shut the session down");
+
+    assert.ok(await until(() => shutdowns > 0), "the next idle window still ends the session");
+    handlers.session_shutdown({});
+  } finally {
+    hint.restore();
+    delete process.env.PI_IDLE_SLEEP_MINUTES;
+    delete process.env.PI_IDLE_EXIT_MINUTES;
+  }
+});
+
+test("a session that ends while the exit check is running is not shut down by it", async () => {
+  const hint = captureExitHint();
+  try {
+    let shutdowns = 0;
+    let injected = false;
+    const handlers = load("100000", "0.001");
+    handlers.session_start(
+      {},
+      {
+        ...sessionWith(() => shutdowns++),
+        // The session ends between the timer firing and ps answering, as when the user switches session.
+        sessionManager: {
+          getSessionFile: () => {
+            if (!injected) {
+              injected = true;
+              handlers.session_shutdown({});
+            }
+            return "/tmp/s/2026_abc.jsonl";
+          },
+        },
+      },
+    );
+    await wait(500);
+    assert.equal(shutdowns, 0, "the ended session must not shut pi down through its stale context");
+  } finally {
+    hint.restore();
+    delete process.env.PI_IDLE_SLEEP_MINUTES;
+    delete process.env.PI_IDLE_EXIT_MINUTES;
+  }
+});
+
+test("a session with no session file is never shut down, because it could not be resumed", async () => {
+  let shutdowns = 0;
+  const handlers = load("100000", "0.001");
+  handlers.session_start({}, sessionWith(() => shutdowns++, null));
+  await wait(300);
+  assert.equal(shutdowns, 0);
+  handlers.session_shutdown({});
+  delete process.env.PI_IDLE_SLEEP_MINUTES;
+  delete process.env.PI_IDLE_EXIT_MINUTES;
+});
+
+test("without PI_IDLE_EXIT_MINUTES, or with a value that is not a positive number, the session never exits", async () => {
+  for (const value of [undefined, "", "0", "-5", "soon"]) {
+    let shutdowns = 0;
+    const handlers = load("0.001", value);
+    handlers.session_start({}, sessionWith(() => shutdowns++));
+    await wait(200);
+    assert.equal(shutdowns, 0, `exit value ${JSON.stringify(value)}`);
+    handlers.session_shutdown({});
+  }
+  delete process.env.PI_IDLE_SLEEP_MINUTES;
+  delete process.env.PI_IDLE_EXIT_MINUTES;
 });

@@ -7,7 +7,7 @@ N=$1
 RV=${RV:?set RV}
 [ -f "${HANDBOOK:-}" ] || { echo "ABORT: set RV, HANDBOOK and REVIEWER (the /review-pr extension does)" >&2; exit 2; }
 REPO=${REPO:?set REPO (owner/name)}
-WT=${2:-$(dirname "$RV")/${WT_PREFIX:?set WT_PREFIX}$N}
+WT=${2:-$RV/.worktrees/${WT_PREFIX:?set WT_PREFIX}$N}
 export GH_TOKEN="$(gh auth token -h github.com -u "$REVIEWER")" || { echo "INTAKE: ABORT no token"; exit 2; }
 J=$(gh api "repos/$REPO/pulls/$N" --jq '"\(.state) \(.merged) \(.merged_at) \(.user.login) \(.head.sha) \(.base.ref)"') || { echo "INTAKE: ABORT GET failed"; exit 2; }
 read -r STATE MERGED MERGED_AT AUTHOR HEAD BASE <<<"$J"

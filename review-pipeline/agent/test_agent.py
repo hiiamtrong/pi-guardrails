@@ -3,10 +3,13 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
 
 
 def run(*args, env=None, **kwargs):
@@ -95,6 +98,28 @@ done
         result = run(['bash', str(script)])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(git(self.root / 'checkout', 'remote', 'get-url', 'origin').stdout.strip(), str(self.origin))
+
+    def test_image_build_excludes_nested_worktrees(self):
+        home = self.root / 'home'
+        (home / '.agents').mkdir(parents=True)
+        source = self.root / 'source'
+        (source / '.worktrees' / 'other').mkdir(parents=True)
+        (source / '.worktrees' / 'other' / '.env').write_text('secret')
+        (source / 'keep.txt').write_text('keep')
+        bin_dir = self.root / 'bin'
+        bin_dir.mkdir()
+        ssh = bin_dir / 'ssh'
+        ssh.write_text('#!/bin/bash\ncase "$*" in *"tar -x -C"*) cat > "$CAPTURE" ;; esac\n')
+        ssh.chmod(0o755)
+        archive = self.root / 'build.tar'
+        result = run(['bash', str(HERE / 'build_agent_image.sh'), str(source)],
+                     env={'HOME': str(home), 'PATH': f'{bin_dir}:{os.environ["PATH"]}',
+                          'K3S_SSH': 'fake', 'CAPTURE': str(archive)}, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with tarfile.open(archive) as tar:
+            names = tar.getnames()
+        self.assertIn('./pi-guardrails/keep.txt', names)
+        self.assertFalse(any('.worktrees' in name for name in names))
 
     def test_cleanup_removes_only_the_exact_prs_worktrees(self):
         main = self.root / 'main'
@@ -231,6 +256,8 @@ exit 0
     def test_fetch_takes_only_the_exact_pr_and_never_overwrites_local_work(self):
         home = self.fixture()
         local = self.root / 'review'
+        git(self.origin, 'update-ref', 'refs/pull/10/head', 'HEAD')
+        run(['git', 'clone', '-q', str(self.origin), str(local)], check=True)
         remote = self.root / 'remote-review/reports/reviews'
         (remote / 'evidence/10').mkdir(parents=True)
         for name in ('10.md', '10-r2.md', '100.md'):
@@ -243,6 +270,20 @@ exit 0
         self.assertTrue((local / 'reports/reviews/10-r2.md').exists())
         self.assertFalse((local / 'reports/reviews/100.md').exists())
         self.assertTrue((local / 'reports/reviews/evidence/10/run.txt').exists())
+        self.assertEqual(git(local / '.worktrees/review-pr-10', 'rev-parse', 'HEAD').stdout,
+                         git(self.origin, 'rev-parse', 'HEAD').stdout)
+
+        from v2.test_gates import StackedBase
+        gh = self.root / 'ssh-bin/gh'
+        gh.write_text(StackedBase.FAKE_GH.replace('pulls/9', 'pulls/10').replace('issues/9', 'issues/10'))
+        gh.chmod(0o755)
+        gate_env = {**env, 'RV': str(local), 'HANDBOOK': str(local / 'file.txt'), 'REVIEWER': 'r', 'REPO': 'o/r',
+                    'WT_PREFIX': 'review-pr-', 'FAKE_HEAD': git(self.origin, 'rev-parse', 'HEAD').stdout.strip(),
+                    'FAKE_BASE': 'develop', 'FAKE_BODY': '## PR Dependencies\n- None\n', 'GATES': '00'}
+        for script in ('gate_intake.sh', 'pipeline_status.sh'):
+            result = run(['bash', str(HERE.parent / 'v2' / script), '10'], env=gate_env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS', result.stdout)
 
         (local / 'reports/reviews/10.md').write_text('my edit')
         (local / 'reports/reviews/10-r2.md').unlink()

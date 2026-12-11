@@ -2,14 +2,12 @@
 # Run pytest on a PR head without rebuilding the image: mount the PR worktree's
 # swag/, tests/ and libs/ read-only over the compose `api` image.
 # Usage: reports/reviews/tools/run_pr_tests.sh <PR or worktree path> <pytest args...>
-# Setup: git fetch origin pull/<PR>/head:refs/remotes/pr/<PR>
-#        git worktree add --detach ../swag-pr-<PR> refs/remotes/pr/<PR>
 # Only valid while the dependency diff between the image and the PR is trivial.
 # EXTRA_DOCKER_ARGS adds docker options, e.g. EXTRA_DOCKER_ARGS="-v $WT/deploy:/usr/src/app/deploy:ro" for tests that read deploy/.
 PR=$1; shift
 T=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$T/../../.." && pwd)
-WT="$(dirname "$REPO")/swag-pr-$PR"
+WT="$REPO/.worktrees/swag-pr-$PR"
 [ -d "$PR" ] && WT=$(cd "$PR" && pwd)
 [ -d "$WT" ] || { echo "no worktree at $WT" >&2; exit 1; }
 cd "$REPO"

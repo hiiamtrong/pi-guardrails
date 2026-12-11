@@ -11,7 +11,7 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 AGENT=$HOME/.pi/agent
 mkdir -p "$STAGE/pi-guardrails" "$STAGE/pi-home/.pi/agent" "$STAGE/agent"
-COPYFILE_DISABLE=1 tar --no-xattrs -C "$GUARDRAILS" --exclude=node_modules --exclude=.git --exclude=__pycache__ --exclude='.*_cache' --exclude=bench -c . | tar -C "$STAGE/pi-guardrails" -x
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$GUARDRAILS" --exclude=node_modules --exclude=.git --exclude=.worktrees --exclude=__pycache__ --exclude='.*_cache' --exclude=bench -c . | tar -C "$STAGE/pi-guardrails" -x
 for f in settings.json AGENTS.md trust.json models.json auto-router.json claude-bridge.json claude-bridge-models.json github-write-confirm.json \
          session-auto-name.json hermes-memory-config.json keybindings.json mcp-adapter.json mcp-cache.json mcp-npx-cache.json \
          prompts skills agents extensions memory whoami pi-subagents pi-web-access; do

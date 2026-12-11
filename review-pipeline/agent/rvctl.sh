@@ -185,7 +185,7 @@ case "${1:-}" in
     cp -R "$stage/reports/." "$dir/reports/"
     # Step 06 reads the PR's tree (pipeline_status, post guard), and the pod deletes its worktree when it finishes.
     prefix=$(jq -r '.worktreePrefix // empty' "$HOME_RULES/projects/$(printf %s "$dir" | tr / -)/pipeline.json" 2>/dev/null)
-    wt=$(cd "$dir/.." && pwd)/${prefix:-$(basename "$dir" -review)-pr-}$PR
+    wt=${dir%/}/.worktrees/${prefix:-$(basename "$dir" -review)-pr-}$PR
     if [ -d "$wt" ]; then
       echo "fetch: worktree $wt đã có"
     else

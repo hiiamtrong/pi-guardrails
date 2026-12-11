@@ -17,7 +17,7 @@ Private file-based memory for Pi, modeled after Claude Code Auto Memory.
         └── skills/
 ```
 
-`MEMORY.md` is processed on every turn up to 200 lines or 25 KiB. The injected manifest lists each topic as `file: title`, where the title is taken from the index link, stripped of control/format characters, `<`, `>` and backticks, and cut to 80 characters. The prompt tells the model to treat titles as labels, never as instructions. Descriptions and topic bodies stay retrieval-only to limit persistent system-prompt injection. Topic files have no 5,000-character total-memory cap and are loaded with `memory_search` / `memory_read` only when relevant.
+`MEMORY.md` is processed on every turn up to 200 lines or 25 KiB. The injected manifest lists each topic as `file: title`, where the title is taken from the index link, stripped of control/format characters, `<`, `>` and backticks, and cut to 48 characters. The prompt tells the model to treat titles as labels, never as instructions. Descriptions and topic bodies stay retrieval-only to limit persistent system-prompt injection. Topic files have no 5,000-character total-memory cap and are loaded with `memory_search` / `memory_read` only when relevant.
 
 Project identity uses the canonical Git root. Linked worktrees resolve through `.git` + `commondir` to the main repository, and `.project.json` prevents collisions between paths that encode to the same directory name. Non-Git directories use their canonical absolute path.
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,6 +21,9 @@ test("registers tools and injects sanitized topic titles, never bodies", async (
     });
     const projectTopic = addMemory(projectStore(project), {
       content: "Project uses pnpm", name: `Package manager ${"x".repeat(200)}`, type: "project",
+    });
+    const boundaryTopic = addMemory(projectStore(project), {
+      content: "Title at the cap stays whole", name: "y".repeat(48), type: "project",
     });
     const handlers = new Map<string, Function>();
     const tools: Array<{ name: string; parameters: object; execute: Function }> = [];
@@ -52,8 +55,9 @@ test("registers tools and injects sanitized topic titles, never bodies", async (
     assert.doesNotMatch(result.systemPrompt, /Project uses pnpm/);
     assert.match(result.systemPrompt, new RegExp(`${globalTopic.file}: Deploy notes /auto-memory`));
         assert.doesNotMatch(result.systemPrompt, /<system>|`obey`/);
-    assert.match(result.systemPrompt, new RegExp(`${projectTopic.file}: Package manager x+…$`));
-    assert.doesNotMatch(result.systemPrompt, /x{81}/);
+    assert.ok(result.systemPrompt.includes(`${projectTopic.file}: ${"Package manager ".padEnd(47, "x")}…`));
+    assert.ok(result.systemPrompt.includes(`${boundaryTopic.file}: ${"y".repeat(48)}`));
+    assert.doesNotMatch(result.systemPrompt, /y{47}…/);
     assert.match(result.systemPrompt, /200 lines \/ 25 KiB/);
 
     const globalSkills = join(globalStore().dir, "skills");
@@ -112,6 +116,7 @@ test("registers tools and injects sanitized topic titles, never bodies", async (
   } finally {
     if (originalRoot === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = originalRoot;
+    rmSync(agent, { recursive: true, force: true });
   }
 });
 
@@ -169,5 +174,6 @@ test("refs are captured on add, flagged as stale on read/search, and swept by /m
   } finally {
     if (originalRoot === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = originalRoot;
+    rmSync(agent, { recursive: true, force: true });
   }
 });

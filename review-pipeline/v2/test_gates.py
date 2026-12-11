@@ -378,7 +378,7 @@ elif 'issues/9' in a[1]:
     print('type/feature')
 """
 
-    def run_gate(self, base, body, parent_ref, work=None, edit=None):
+    def run_gate(self, base, body, parent_ref, work=None, edit=None, default_wt=False, status=False):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             repo = tmp / 'repo'
@@ -393,6 +393,8 @@ elif 'issues/9' in a[1]:
             git('update-ref', 'refs/remotes/origin/develop', head)
             if edit:
                 edit(repo)
+            if default_wt:
+                git('worktree', 'add', '-q', '--detach', str(repo / '.worktrees' / 'wt-9'), head)
             bin_dir = tmp / 'bin'
             bin_dir.mkdir()
             (bin_dir / 'gh').write_text(self.FAKE_GH)
@@ -402,8 +404,23 @@ elif 'issues/9' in a[1]:
             env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r',
                    'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': base, 'FAKE_BODY': body, 'FAKE_PARENT_REF': parent_ref,
                    **({'WORK': str(work)} if work else {})}
-            done = subprocess.run(['/bin/bash', str(HERE / 'gate_intake.sh'), '9', str(repo)], capture_output=True, text=True, env=env)
+            if status:
+                env['GATES'] = '00'
+                (repo / 'reports/reviews').mkdir(parents=True, exist_ok=True)
+                (repo / 'reports/reviews/9.md').write_text('draft\n')
+            script = 'pipeline_status.sh' if status else 'gate_intake.sh'
+            args = [] if default_wt or status else [str(repo)]
+            done = subprocess.run(['/bin/bash', str(HERE / script), '9', *args], capture_output=True, text=True, env=env)
         return done.returncode, done.stdout
+
+    def test_the_worktree_defaults_to_the_review_checkouts_worktrees_dir(self):
+        code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True)
+        self.assertRegex(out, r'PASS +worktree .*/repo/\.worktrees/wt-9 HEAD=[0-9a-f]{10}')
+
+    def test_pipeline_status_finds_the_worktree_created_by_git(self):
+        code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True, status=True)
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r'00 +intake +PASS')
 
     def test_the_head_it_saw_is_recorded_for_the_later_steps(self):
         with tempfile.TemporaryDirectory() as tmp:

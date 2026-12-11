@@ -61,7 +61,9 @@ type ExtensionAPI = {
   on: {
     (event: "turn_end", handler: (event: TurnEnd) => Promise<void>): void;
     (event: "turn_start", handler: () => void): void;
-    (event: "session_compact_failed", handler: (event: CompactFailed, ctx: { model?: { provider: string } }) => Promise<void>): void;
+    (event: "session_start" | "session_switch" | "session_compact", handler: () => void): void;
+    (event: "session_before_compact", handler: (event: { signal: AbortSignal }) => void): void;
+    (event: "session_compact_failed", handler: (event: CompactFailed, ctx: { model?: { provider: string }; hasUI?: boolean; ui?: { notify: (message: string, type?: "warning") => void } }) => Promise<void>): void;
     (event: "agent_before_settle", handler: (event: BeforeSettle) => unknown): void;
   };
   registerCommand: (
@@ -397,6 +399,20 @@ export default function (pi: ExtensionAPI) {
   let pendingRetry: typeof lastPick;
   // Compaction runs outside the turn loop, so its failure never reaches turn_end; remember where it ran to bench that model.
   let lastDirect: typeof lastPick;
+  let compactSignal: AbortSignal | undefined;
+  const compactLengthFailures = new Set<string>();
+  const clearCompactionState = () => {
+    compactLengthFailures.clear();
+    lastDirect = undefined;
+    compactSignal = undefined;
+  };
+  pi.on("session_before_compact", ({ signal }) => {
+    compactSignal = signal;
+    lastDirect = undefined;
+  });
+  pi.on("session_start", clearCompactionState);
+  pi.on("session_switch", clearCompactionState);
+  pi.on("session_compact", clearCompactionState);
   // A turn that never reached the router must not be blamed on the account of an earlier turn.
   let routedThisTurn = false;
   const dropped = new Map<string, number>();
@@ -426,9 +442,15 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_compact_failed", async ({ errorMessage, fromExtension }, ctx) => {
     const failed = lastDirect;
     lastDirect = undefined;
+    compactSignal = undefined;
     // A compaction on a plain model never reached route(), so lastDirect would belong to some earlier request.
     if (failed && errorMessage && !fromExtension && ctx.model?.provider === "auto") {
-      await bench(failed.scope, failed.provider, failed.model, errorMessage);
+      if (errorMessage.includes("generation hit the token cap and the summary is incomplete")) {
+        compactLengthFailures.add(`${failed.provider}/${failed.model}`);
+        if (ctx.hasUI) ctx.ui?.notify("Compaction summary hit the token limit. Run /compact to retry, using another model if available.", "warning");
+      } else {
+        await bench(failed.scope, failed.provider, failed.model, errorMessage);
+      }
     }
   });
   // Pi does not retry plan-exhaustion errors, so the run would end here; resume it once the model is benched and route() picks another.
@@ -485,7 +507,7 @@ export default function (pi: ExtensionAPI) {
           const found = resolve(ref);
           return found && found.until < Date.now() ? found.model : undefined;
         };
-        const pick = (tier: Tier, skip?: string): Model => {
+        const pick = (tier: Tier, skip?: string, excluded?: Set<string>): Model => {
           const near = [...TIERS].sort(
             (a, b) =>
               Math.abs(TIERS.indexOf(a) - TIERS.indexOf(tier)) - Math.abs(TIERS.indexOf(b) - TIERS.indexOf(tier)),
@@ -494,7 +516,7 @@ export default function (pi: ExtensionAPI) {
           const rested: { model: Model; until: number }[] = [];
           for (const name of near) {
             for (const ref of tiers[name]) {
-              const found = ref !== skip ? resolve(ref) : undefined;
+              const found = ref !== skip && !excluded?.has(ref) ? resolve(ref) : undefined;
               if (!found) continue;
               if (found.until < Date.now()) candidates.push({ model: found.model, score: scoreOf(quota[found.model.provider]) });
               else rested.push(found);
@@ -537,8 +559,11 @@ export default function (pi: ExtensionAPI) {
         };
 
         if (request.reason === "direct") {
-          const model = pick("light");
-          lastDirect = { provider: model.provider, model: model.id, scope };
+          const isCompaction = compactSignal !== undefined && request.signal === compactSignal;
+          const hasAlternative = isCompaction && [...tiers.light, ...tiers.standard, ...tiers.heavy]
+            .some((ref) => !compactLengthFailures.has(ref) && usable(ref));
+          const model = pick("light", undefined, hasAlternative ? compactLengthFailures : undefined);
+          if (isCompaction) lastDirect = { provider: model.provider, model: model.id, scope };
           return { model, thinkingLevel: request.thinkingLevel };
         }
 

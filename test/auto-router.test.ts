@@ -812,7 +812,11 @@ test("a compaction that fails on a spent weekly plan benches that plan, so the n
   const onRouter = { model: { provider: "auto" } };
   const onPlainModel = { model: { provider: "week-a" } };
   const compactionError = `Summarization failed: Claude Code returned an error result: ${weeklyError.split(": ").at(-1)}`;
-  const providerOf = async () => (await def.route(req({ reason: "direct" }), makeCtx().ctx)).model.provider;
+  const providerOf = async () => {
+    const signal = new AbortController().signal;
+    await handlers.session_before_compact({ signal });
+    return (await def.route(req({ reason: "direct", signal }), makeCtx().ctx)).model.provider;
+  };
   const saved = now;
   now = Date.UTC(2026, 11, 9, 5, 0);
   try {
@@ -835,6 +839,49 @@ test("a compaction that fails on a spent weekly plan benches that plan, so the n
   } finally {
     now = saved;
   }
+});
+
+test("a truncated compaction tries another model without benching the plan", async () => {
+  const refs = ["length-a/one", "length-a/two"];
+  for (const ref of refs) models[ref] = { provider: "length-a", id: ref.split("/")[1], input: ["text"] };
+  const config = join(dir, "length-config.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: { light: [refs[0]], standard: [refs[1]], heavy: [refs[1]] } } }));
+  const failed = handlers.session_compact_failed as (event: unknown, ctx: unknown) => Promise<void>;
+  const direct = async () => {
+    const signal = new AbortController().signal;
+    await handlers.session_before_compact({ signal });
+    return (await def.route(req({ reason: "direct", signal }), makeCtx().ctx)).model.id;
+  };
+  const errorMessage = "Auto-compaction failed: Summarization failed: generation hit the token cap and the summary is incomplete";
+  await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+    assert.equal(await direct(), "one");
+    const notices: string[] = [];
+    await failed({ errorMessage, fromExtension: false }, {
+      model: { provider: "auto" }, hasUI: true, ui: { notify: (message: string) => notices.push(message) },
+    });
+    assert.equal(notices[0], "Compaction summary hit the token limit. Run /compact to retry, using another model if available.");
+    assert.equal((await def.route(req({ reason: "direct" }), makeCtx().ctx)).model.id, "one", "unrelated direct calls keep their normal model");
+    const compactSignal = new AbortController().signal;
+    await handlers.session_before_compact({ signal: compactSignal });
+    assert.equal((await def.route(req({ reason: "direct", signal: new AbortController().signal }), makeCtx().ctx)).model.id, "one", "another signal is not compaction");
+    assert.equal((await def.route(req({ reason: "direct", signal: compactSignal }), makeCtx().ctx)).model.id, "two");
+    assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "two");
+    await failed({ errorMessage, fromExtension: false }, {
+      model: { provider: "auto" }, hasUI: true, ui: { notify: (message: string) => notices.push(message) },
+    });
+    assert.equal(notices[1], notices[0], "the warning does not promise a model that is unavailable");
+    assert.equal(await direct(), "one", "all models failed, so routing remains possible");
+    await handlers.session_compact({});
+    assert.equal(await direct(), "one", "a successful compaction clears session failures");
+    await handlers.session_switch({});
+    await failed({ errorMessage, fromExtension: false }, { model: { provider: "auto" } });
+    assert.equal(await direct(), "one", "a new session does not attribute an old direct request");
+    await failed({ errorMessage, fromExtension: false }, { model: { provider: "auto" } });
+    assert.equal(await direct(), "two");
+    await failed({ errorMessage: "rate limit", fromExtension: false }, { model: { provider: "auto" } });
+    assert.equal(await direct(), "one", "a rate-limited alternative does not hide the original model");
+    await handlers.session_compact({});
+  });
 });
 
 test("a spent monthly plan is skipped for hours, so the run continues on the other plan", async () => {

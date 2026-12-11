@@ -54,7 +54,13 @@ export default function (pi: ExtensionAPI) {
   // starts. An idle window that far out is a way of saying "never", so the clamp is what the caller meant.
   const idleAfterMs = Math.min(minutes * 60_000, 2 ** 31 - 1);
   const killAfterMs = 5_000;
+  // Ending the process cannot be undone like releasing a helper, so it is opt-in and meant for a window longer than the sleep.
+  const exitParsed = Number(process.env.PI_IDLE_EXIT_MINUTES?.trim() || 0);
+  const exitMinutes = Number.isFinite(exitParsed) ? exitParsed : 0;
+  const exitAfterMs = Math.min(exitMinutes * 60_000, 2 ** 31 - 1);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
+  let activity = 0;
   let ctx: any;
   let asleep = false;
 
@@ -91,6 +97,28 @@ export default function (pi: ExtensionAPI) {
     });
   };
 
+  const leave = () => {
+    const seen = activity;
+    // The session file is the only way back: an ephemeral session has none, and leaving it would lose the conversation.
+    const file = ctx?.sessionManager?.getSessionFile?.();
+    if (!file || !ctx.shutdown) return;
+    const ps = execFile("/bin/ps", ["-axo", "pid=,ppid=,command="], (error, stdout) => {
+      if (error) return;
+      // ps takes a moment, and activity in that moment has already re-armed the timer: this check belongs to the idle window that just ended.
+      if (activity !== seen) return;
+      // A child this extension does not release (a dev server, an MCP server) may still be doing work, so look again later instead of ending it.
+      const busy = parseChildProcesses(stdout).some((row) => row.ppid === process.pid && row.pid !== ps.pid && !reclaimable(row.command));
+      if (busy) {
+        exitTimer = setTimeout(leave, exitAfterMs);
+        exitTimer.unref?.();
+        return;
+      }
+      // Printed on exit, once the TUI has released the terminal, so the way back stays on screen.
+      process.once("exit", () => process.stderr.write(`pi: idle ${exitMinutes}m, exited. Resume with: pi --session "${file}"\n`));
+      ctx.shutdown();
+    });
+  };
+
   const arm = () => {
     if (asleep) {
       asleep = false;
@@ -99,6 +127,12 @@ export default function (pi: ExtensionAPI) {
     if (timer) clearTimeout(timer);
     timer = setTimeout(release, idleAfterMs);
     timer.unref?.();
+    activity++;
+    if (exitAfterMs > 0) {
+      if (exitTimer) clearTimeout(exitTimer);
+      exitTimer = setTimeout(leave, exitAfterMs);
+      exitTimer.unref?.();
+    }
   };
 
   // A turn's own tool calls start helpers after the run began, so every event that work is in flight re-arms the timer: without that, a
@@ -115,8 +149,11 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("session_shutdown", () => {
+    activity++; // an exit check still waiting on ps belongs to this session and must not act on its stale ctx
     if (timer) clearTimeout(timer);
     timer = undefined;
+    if (exitTimer) clearTimeout(exitTimer);
+    exitTimer = undefined;
     show(undefined);
   });
 }

@@ -112,6 +112,13 @@ const PLAN_EXHAUSTED =
   /usage.?limit|weekly limit|seven_day(?![a-z_])|insufficient_quota|out of budget|billing|available balance|quota exceeded|"code"\s*:\s*"?1308(?![0-9])/i;
 // Plan or region refusals do not clear on their own, so the model stays out for hours.
 const REFUSED_ERROR = /not supported when using|hosted outside|model_not_found/i;
+function switchReason(error: string): string {
+  if (QUOTA_ERROR.test(error) || PLAN_EXHAUSTED.test(error)) return "rate limit or quota";
+  if (OVERLOAD_ERROR.test(error)) return "overload";
+  if (TRANSPORT_ERROR.test(error)) return "connection errors";
+  if (REFUSED_ERROR.test(error)) return "model or region unavailable";
+  return "request failed";
+}
 const REFUSED_BENCH_MS = 6 * 60 * 60_000;
 const QUOTA_BENCH_MS = 30 * 60_000;
 const OVERLOAD_BENCH_MS = 2 * 60_000;
@@ -420,6 +427,7 @@ export default function (pi: ExtensionAPI) {
   const resumedAt = new Map<string, number>();
   let erroredRef: string | undefined;
   let skipClassifierOnce = false;
+  let resumeReason = "request failed";
   pi.on("turn_start", () => {
     benchedThisRun = false;
     routedThisTurn = false;
@@ -437,6 +445,7 @@ export default function (pi: ExtensionAPI) {
     }
     pendingRetry = picked;
     erroredRef = message.provider && message.model ? `${message.provider}/${message.model}` : undefined;
+    resumeReason = switchReason(message.errorMessage ?? "");
     benchedThisRun = await bench(picked ? picked.scope : benchScope(), message.provider, message.model, message.errorMessage ?? "");
   });
   pi.on("session_compact_failed", async ({ errorMessage, fromExtension }, ctx) => {
@@ -549,7 +558,12 @@ export default function (pi: ExtensionAPI) {
             .find((model) => model?.input.includes("image"));
         const tierOf = (ref: string): Tier | undefined => TIERS.find((tier) => tiers[tier].includes(ref));
         const state = request.state;
-        const route = (model: Model, tier: Tier): Route => {
+        const route = (model: Model, tier: Tier, reason: string): Route => {
+          const from = request.reason === "retry" && request.failed ? refOf(request.failed.model) : state?.model ?? (request.previous && refOf(request.previous.model));
+          const to = refOf(model);
+          if (ctx.hasUI && from !== to) {
+            ctx.ui?.notify(`Auto router: ${from ? `${from} → ` : ""}${to} (${reason})`, "info");
+          }
           lastPick = { provider: model.provider, model: model.id, scope };
           routedThisTurn = true;
           const ref = refOf(model);
@@ -564,6 +578,11 @@ export default function (pi: ExtensionAPI) {
             .some((ref) => !compactLengthFailures.has(ref) && usable(ref));
           const model = pick("light", undefined, hasAlternative ? compactLengthFailures : undefined);
           if (isCompaction) lastDirect = { provider: model.provider, model: model.id, scope };
+          if (ctx.hasUI) {
+            let reason = "direct request";
+            if (isCompaction) reason = compactLengthFailures.size ? "compaction, previous summary hit token limit" : "compaction";
+            ctx.ui?.notify(`Auto router: ${refOf(model)} (${reason})`, "info");
+          }
           return { model, thinkingLevel: request.thinkingLevel };
         }
 
@@ -591,21 +610,22 @@ export default function (pi: ExtensionAPI) {
           if (scope.path !== loadedBenchPath) mergeBench(scope.path);
           if (!transient) dropped.delete(failed);
           // Transient errors retry on the same model so the prompt cache and thinking signatures stay valid.
-          if (transient && belongs(failed)) return route(model, tier);
+          if (transient && belongs(failed)) return route(model, tier, "retry");
           const sameAccount = benchKey(failedOn, model.provider) === benchKey(scope, model.provider);
-          return route(pick(tier, sameAccount ? failed : undefined), tier);
+          return route(pick(tier, sameAccount ? failed : undefined), tier, switchReason(errorMessage));
         }
 
         // Tool follow-ups keep the model of the turn so the prompt cache stays valid.
         if (request.reason === "continuation" && state) {
-          return route(usable(state.model) ?? pick(state.tier), state.tier);
+          return route(usable(state.model) ?? pick(state.tier), state.tier, "previous model unavailable");
         }
 
         if (lastUserHasImage(request.messages)) {
           const model = pickVision();
-          if (model) return route(model, state?.tier ?? "standard");
+          if (model) return route(model, state?.tier ?? "standard", "image input");
         }
-        const tier = skipClassifierOnce && state ? state.tier : await classifyTier(request, ctx, classifiers);
+        const resuming = skipClassifierOnce;
+        const tier = resuming && state ? state.tier : await classifyTier(request, ctx, classifiers);
         skipClassifierOnce = false;
         scope = benchScope();
         mergeBench(scope.path);
@@ -615,9 +635,13 @@ export default function (pi: ExtensionAPI) {
           previous && (!state || state.tier === tier) && tiers[tier].includes(refOf(previous))
             ? usable(refOf(previous))
             : undefined;
-        if (keep && (utilization(quota[keep.provider]) ?? 0) < SOFT_AT) return route(keep, tier);
+        if (keep && (utilization(quota[keep.provider]) ?? 0) < SOFT_AT) return route(keep, tier, `${tier} tier`);
         const preferred = pick(tier);
-        return route(keep && quotaPlan(keep.provider) === quotaPlan(preferred.provider) ? keep : preferred, tier);
+        let reason = `${tier} tier or model availability`;
+        if (resuming) reason = resumeReason;
+        else if (keep) reason = "quota usage";
+        else if (state && state.tier !== tier) reason = `${tier} tier`;
+        return route(keep && quotaPlan(keep.provider) === quotaPlan(preferred.provider) ? keep : preferred, tier, reason);
       },
     });
 

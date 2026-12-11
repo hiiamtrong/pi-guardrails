@@ -138,6 +138,43 @@ test("retry after 429 switches model and benches it for 30 minutes", async () =>
   assert.equal(await user(), "kimi-k3.1-pro");
 });
 
+test("model switches notify the UI with the destination and reason, without leaking error text", async () => {
+  const { ctx } = makeCtx();
+  const notices: string[] = [];
+  ctx.hasUI = true;
+  ctx.ui = { notify: (message: string) => notices.push(message) };
+  const state = { tier: "standard", model: "opencode-go/kimi-k3.1-pro" };
+  await def.route(req({ reason: "retry", state, failed: { model: kimi, message: { errorMessage: "429 rate limit secret-value" } } }), ctx);
+  assert.deepEqual(notices, ["Auto router: opencode-go/kimi-k3.1-pro → claude-bridge/claude-sonnet-5-5 (rate limit or quota)"]);
+  notices.length = 0;
+  await def.route(req({ reason: "continuation", state: { tier: "standard", model: "claude-bridge/claude-sonnet-5-5" } }), ctx);
+  assert.deepEqual(notices, [], "the same model does not notify");
+  ctx.hasUI = false;
+  await def.route(req({ reason: "user", state, previous: { model: kimi } }), ctx);
+  assert.deepEqual(notices, [], "headless routing does not notify");
+});
+
+test("a non-compaction direct request reports its chosen model", async () => {
+  const { ctx } = makeCtx();
+  const notices: string[] = [];
+  ctx.hasUI = true;
+  ctx.ui = { notify: (message: string) => notices.push(message) };
+  const selected = await def.route(req({ reason: "direct" }), ctx);
+  assert.deepEqual(notices, [`Auto router: ${selected.model.provider}/${selected.model.id} (direct request)`]);
+});
+
+test("the UI explains a tier change and an image route", async () => {
+  const { ctx } = makeCtx({ configured: ["typesafe"], probabilities: { light: 1 } });
+  const notices: string[] = [];
+  ctx.hasUI = true;
+  ctx.ui = { notify: (message: string) => notices.push(message) };
+  const state = { tier: "standard", model: "claude-bridge/claude-sonnet-5-5" };
+  await def.route(req({ reason: "user", state }), ctx);
+  assert.match(notices.pop()!, /\(light tier\)$/);
+  await def.route(req({ reason: "user", state, messages: [{ role: "user", content: [{ type: "image" }] }] }), ctx);
+  assert.match(notices.pop()!, /\(image input\)$/);
+});
+
 test("retry after overload benches the model for only 2 minutes", async () => {
   const { ctx } = makeCtx();
   const state = { tier: "standard", model: "opencode-go/kimi-k3.1-pro" };
@@ -485,6 +522,24 @@ test("a run that ends on a plan-exhaustion error resumes once on another model",
   await turnError("opencode-go", "kimi-k3.1-pro", "Go usage limit exceeded");
   (handlers.turn_start as () => void)();
   assert.equal(settle({ outcome: "error" }), undefined);
+});
+
+test("a resumed turn reports the quota reason for its model switch", async () => {
+  models["notice-a/one"] = { provider: "notice-a", id: "one", input: ["text"] };
+  models["notice-b/two"] = { provider: "notice-b", id: "two", input: ["text"] };
+  const config = join(dir, "notice-resume.json");
+  writeFileSync(config, JSON.stringify({ router: { tiers: { standard: ["notice-a/one", "notice-b/two"] } } }));
+  const notices: string[] = [];
+  const { ctx } = makeCtx();
+  ctx.hasUI = true;
+  ctx.ui = { notify: (message: string) => notices.push(message) };
+  const state = { tier: "standard", model: "notice-a/one" };
+  await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
+    await turnError("notice-a", "one", "You've hit your weekly limit secret-value");
+    assert.equal((handlers.agent_before_settle as (event: unknown) => { continue: boolean } | undefined)({ outcome: "error" })?.continue, true);
+    await def.route(req({ reason: "user", state }), ctx);
+    assert.deepEqual(notices, ["Auto router: notice-a/one → notice-b/two (rate limit or quota)"]);
+  });
 });
 
 test("a dropped connection keeps the model once, then moves the run to another provider", async () => {
@@ -864,7 +919,11 @@ test("a truncated compaction tries another model without benching the plan", asy
     const compactSignal = new AbortController().signal;
     await handlers.session_before_compact({ signal: compactSignal });
     assert.equal((await def.route(req({ reason: "direct", signal: new AbortController().signal }), makeCtx().ctx)).model.id, "one", "another signal is not compaction");
-    assert.equal((await def.route(req({ reason: "direct", signal: compactSignal }), makeCtx().ctx)).model.id, "two");
+    const compactCtx = makeCtx().ctx;
+    compactCtx.hasUI = true;
+    compactCtx.ui = { notify: (message: string) => notices.push(message) };
+    assert.equal((await def.route(req({ reason: "direct", signal: compactSignal }), compactCtx)).model.id, "two");
+    assert.match(notices.pop()!, /length-a\/two \(compaction, previous summary hit token limit\)/);
     assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "two");
     await failed({ errorMessage, fromExtension: false }, {
       model: { provider: "auto" }, hasUI: true, ui: { notify: (message: string) => notices.push(message) },

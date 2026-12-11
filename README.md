@@ -1,6 +1,6 @@
 # Pi GitHub Guards
 
-A Pi package with thirteen workflow and security extensions:
+A Pi package with fourteen workflow and security extensions:
 
 - **`comment-guard`** reviews new code comments, suppressions, and Python future annotations before they are written.
 - **`ponytail-review-on-settle`** runs `/skill:ponytail-review` after a turn that edited code in a git working tree, unless the edits were trivial or landed in scratch/report directories.
@@ -15,6 +15,7 @@ A Pi package with thirteen workflow and security extensions:
 - **`worktree-bootstrap`** configures a personal, per-repository `post-checkout` bootstrap hook that copies selected ignored files into new Git worktrees.
 - **`whoami`** gives the agent a `whoami` tool that returns who you are in the current project (role, client, context) from Markdown files you write under `~/.pi/agent/whoami/`, and `/whoami-init` to create them.
 - **`secret-guard`** replaces credentials with `<redacted:...>` in what you paste, in tool results, and in the payload sent to the provider.
+- **`lazy-skills`** hides skill descriptions from the system prompt to save context, and adds a `skill_search` tool that finds skills by capability keywords. It keeps `skill_search` active under `lazy-tools`.
 
 The GitHub write and identity gates fail closed when the required condition cannot be verified.
 

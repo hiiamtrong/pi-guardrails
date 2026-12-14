@@ -638,6 +638,26 @@ test("review_step refuses a second call on the same review while one runs, and r
   handlers.session_shutdown();
 });
 
+test("two reviews on different PRs run their steps at the same time, the in-flight guard refuses per review not per session", async () => {
+  const { root } = repo();
+  const { tools, handlers } = setup();
+  await inCheckout(root, () => tools.review_start!("1", { link: "https://github.com/swaglive/swag-server/pull/19233", background: false }));
+  await inCheckout(root, () => tools.review_start!("2", { link: "https://github.com/swaglive/swag-server/pull/19234", background: false }));
+  process.env.STUB_HANG_MS = "600";
+  const a = inCheckout(root, () => tools.review_step!("3", { action: "start", step: "00", pr: "19233" }));
+  process.env.STUB_HANG_MS = "100";
+  try {
+    const b = await inCheckout(root, () => tools.review_step!("4", { action: "start", step: "00", pr: "19234" }));
+    assert.equal(b.content[0].text, "ok start");
+    const outcome = await Promise.race([a.then(() => "finished"), new Promise<string>((resolve) => setTimeout(() => resolve("still running"), 50))]);
+    assert.equal(outcome, "still running");
+  } finally {
+    delete process.env.STUB_HANG_MS;
+    await a;
+  }
+  handlers.session_shutdown();
+});
+
 test("a concurrent step 05 done cannot steal the reuse snapshot: reuse waits for it, then keeps the old head", async () => {
   const { root } = repo();
   const { tools, handlers } = setup();

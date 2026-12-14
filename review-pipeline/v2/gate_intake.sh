@@ -11,8 +11,6 @@ WT=${2:-$RV/.worktrees/${WT_PREFIX:?set WT_PREFIX}$N}
 export GH_TOKEN="$(gh auth token -h github.com -u "$REVIEWER")" || { echo "INTAKE: ABORT no token"; exit 2; }
 J=$(gh api "repos/$REPO/pulls/$N" --jq '"\(.state) \(.merged) \(.merged_at) \(.user.login) \(.head.sha) \(.base.ref)"') || { echo "INTAKE: ABORT GET failed"; exit 2; }
 read -r STATE MERGED MERGED_AT AUTHOR HEAD BASE <<<"$J"
-# The head this review starts from: check_head.sh stops later steps once GitHub has another one.
-[ -z "${WORK:-}" ] || { mkdir -p "$WORK" && printf '%s\n' "$HEAD" > "$WORK/head.sha"; }
 BB=${BASE_BRANCH:-develop}
 DEV=$(gh api repos/$REPO/branches/$BB --jq .commit.sha) || exit 2
 rc=0
@@ -36,4 +34,13 @@ LOCAL_DEV=$(git -C "$RV" rev-parse origin/$BB)
 if [ "$LOCAL_DEV" = "$DEV" ]; then echo "INTAKE: PASS   origin/$BB=${DEV:0:10} khớp API"; else echo "INTAKE: WARN   origin/$BB=${LOCAL_DEV:0:10}, API ${DEV:0:10}: fetch với dấu + rồi trial lại"; fi
 LABELS=$(gh api "repos/$REPO/issues/$N" --jq '[.labels[].name]|join(",")')
 echo "INTAKE: INFO   labels=$LABELS head=$HEAD $BB=$DEV"
+if [ "$rc" -eq 0 ] && [ -n "${WORK:-}" ]; then
+  # The head this review starts from: check_head.sh stops later steps once GitHub has another one.
+  # A failed intake must not move it, and a reuse keeps the head before the move in reuse-head.sha, once.
+  mkdir -p "$WORK" || exit 2
+  if [ -s "$WORK/head.sha" ] && [ "$(<"$WORK/head.sha")" != "$HEAD" ] && [ ! -e "$WORK/reuse-head.sha" ]; then
+    (set -C; cat "$WORK/head.sha" > "$WORK/reuse-head.sha") 2>/dev/null || [ -e "$WORK/reuse-head.sha" ] || exit 2
+  fi
+  printf '%s\n' "$HEAD" > "$WORK/head.sha" || exit 2
+fi
 exit $rc

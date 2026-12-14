@@ -137,7 +137,11 @@ type ExtensionAPI = {
       params: Record<string, unknown>,
     ) => Promise<ToolResult>;
   }) => void;
-  on: (event: "session_shutdown", handler: () => void) => void;
+  on: {
+    (event: "session_shutdown", handler: (event: { reason: string }) => void): void;
+    (event: "session_start", handler: (event: { reason: string }, ctx: Ctx & { sessionManager: { getBranch: () => { type: string; customType?: string; data?: unknown }[] } }) => void): void;
+  };
+  appendEntry: (customType: string, data: unknown) => void;
   sendUserMessage: (text: string) => void;
 };
 type Env = Record<string, string>;
@@ -146,6 +150,7 @@ type Active = {
   script: string;
   env: Env;
   widget: string;
+  background?: boolean;
   timer?: ReturnType<typeof setInterval>;
   lines?: string[];
   finished?: boolean;
@@ -406,8 +411,12 @@ function idleMs(widgetPath: string): number {
 export const STEP_MS = 1_800_000;
 
 // The owner lock in begin separates Pi processes only: every runner started by one Pi has the same pid, so it cannot see a second runner on the same PR.
+function gatesDir(root: string, pr: string): string {
+  return join(root, "reports", "reviews", "evidence", pr, "gates");
+}
+
 export function activeFor(root: string, pr: string): number | undefined {
-  const file = join(root, "reports", "reviews", "evidence", pr, "gates", "events.jsonl");
+  const file = join(gatesDir(root, pr), "events.jsonl");
   try {
     const age = Date.now() - statSync(file).mtimeMs;
     const last = JSON.parse(readFileSync(file, "utf8").trimEnd().split("\n").pop() ?? "") as { state?: string };
@@ -439,6 +448,7 @@ export function kickoff(repo: string, reviewer: string, rules: string[], pr: str
       ];
   const text = [
     `Review PR ${repo} #${pr} theo pipeline v2. UI đã mở ở ${url}.`,
+    "Review đã mở: không gọi lại review_start hoặc /review-pr. Tiếp tục trực tiếp bằng review_step.",
     `Bước 06 và mọi lệnh gh trong pipeline đọc repo ${repo} qua biến REPO; khi cụ thể hoá post_guard.template.sh thì điền __REPO__ = ${repo} và __REVIEWER__ = ${reviewer}. Thư mục rule, ưu tiên từ trên xuống (file nào có ở cả hai thì lấy bản trên): ${rules.join(", ")}.`,
     ...resumeLines,
     "Làm lần lượt các bước 00 intake, 01 comments, 02 map, 03 verify, 04 outside-diff, 05 draft, 06 post, 07 after.",
@@ -502,6 +512,8 @@ class Refusal extends Error {
 
 export default function (pi: ExtensionAPI): void {
   const reviews = new Map<string, Active>();
+  // One review allows one review_step at a time: the owner pid cannot separate the runners one Pi starts, so two of its steps could overlap on the same gates.
+  const running = new Set<string>();
   let lastCtx: Ctx | undefined;
   let board: Ctx["ui"] | undefined;
   let shown = "";
@@ -524,8 +536,8 @@ export default function (pi: ExtensionAPI): void {
   }
 
   // A process that never ran /review-pr (a background subagent) takes the environment the checkout's tools folder holds.
-  function fromDisk(pr: string): Active | undefined {
-    const root = findRoot(process.cwd());
+  function fromDisk(pr: string, cwd = process.cwd()): Active | undefined {
+    const root = findRoot(cwd);
     const env = root ? readPipelineEnv(join(root, TOOLS, ".pipeline-env")) : undefined;
     return root && env ? { pr, script: join(root, TOOLS, "v2", "pipeline_step.py"), env, widget: "" } : undefined;
   }
@@ -605,11 +617,22 @@ export default function (pi: ExtensionAPI): void {
         if (action === "note" && !message)
           throw new Error("action=note cần message");
         const target = pick(params.pr === undefined ? undefined : String(params.pr).replace(/^#/, ""));
-        const argv =
-          action === "end" ? [action, target.pr] : [action, target.pr, step!];
-        if (message) argv.push("--msg", message);
-        const { code, out, err } = await pipeline(target.script, argv, target.env);
+        if (running.has(target.pr))
+          throw new Error(`PR #${target.pr} đang có một review_step chạy trong phiên này: đợi nó xong rồi gọi lại, hai bước cùng chạy sẽ giẫm lên evidence, bản nháp và worktree của review`);
+        running.add(target.pr);
+        let result: { code: number; out: string; err: string };
+        try {
+          const argv =
+            action === "end" ? [action, target.pr] : [action, target.pr, step!];
+          if (message) argv.push("--msg", message);
+          result = await pipeline(target.script, argv, target.env);
+        } finally {
+          running.delete(target.pr);
+        }
+        const { code, out, err } = result;
         if (code !== 0 && code !== RED_GATE) throw new Error(err || out);
+        if (action === "done" && step === "05" && /VERDICT bước 05\b[^\n]*: (pass|manual)\b/.test(out))
+          rmSync(join(gatesDir(target.env.RV, target.pr), "reuse-head.sha"), { force: true });
         if (action === "end") target.finished = true;
         return {
           content: [{ type: "text", text: out }],
@@ -617,6 +640,37 @@ export default function (pi: ExtensionAPI): void {
         };
       },
     });
+  }
+
+  // A repeated review_start must not start a second runner on a review this Pi already works on in the foreground.
+  function reuseOwnForeground(root: string, link: { repo: string; pr: string }): { notice: string; message: string } | undefined {
+    const open = reviews.get(link.pr);
+    if (!open || open.finished || open.background !== false || open.env.REPO.toLowerCase() !== link.repo.toLowerCase()) return undefined;
+    const gates = gatesDir(root, link.pr);
+    try {
+      const owner = readFileSync(join(gates, "owner"), "utf8").trim();
+      const events = readFileSync(join(gates, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { state?: string });
+      if (owner !== String(process.pid) || events.length === 0 || events.some((event) => event.state === "end")) return undefined;
+    } catch {
+      // An unreadable owner or event log cannot prove this session owns the review: fall through to the runner guard below.
+      return undefined;
+    }
+    // A step in flight owns the gates now: reusing under it would let the next review_step overlap that step and delete this retry's snapshot early.
+    if (running.has(link.pr))
+      throw new Refusal(`PR #${link.pr} đang có một bước chạy trong phiên này (review_step): đợi bước đó xong rồi gọi lại review_start, không mở runner thứ hai trên cùng review`, "warning");
+    const snapshot = join(gates, "reuse-head.sha");
+    if (!existsSync(snapshot)) {
+      const head = existsSync(join(gates, "head.sha")) ? readFileSync(join(gates, "head.sha"), "utf8") : "unknown\n";
+      try {
+        writeFileSync(snapshot, head, { flag: "wx" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    return {
+      notice: `Review #${link.pr} đã mở trong phiên này.`,
+      message: `Tiếp tục bằng review_step với pr=${link.pr}; kiểm tra tiến độ trong reports/reviews/evidence/${link.pr}/gates/events.jsonl. Head cũ được giữ tại reports/reviews/evidence/${link.pr}/gates/reuse-head.sha qua mọi lần thử lại. Chạy lại bước 00, nếu không pass thì dừng. Sau đó so sánh head cũ với head.sha: nếu head đổi hoặc không biết head cũ, làm lại các bước 01 đến 05 và xin người duyệt OK cho bản nháp mới trước khi post. Nếu head không đổi, tiếp tục từ bước chưa xong và giữ nguyên yêu cầu chờ người duyệt trước khi post.`,
+    };
   }
 
   // The command and the review_start tool share this; only the command has an agent to wait for, only the tool has a limit.
@@ -630,9 +684,13 @@ export default function (pi: ExtensionAPI): void {
     const open = reviews.get(link.pr);
     if (open && !open.finished && open.env.RV !== root)
       throw new Refusal(`PR #${link.pr} đang mở ở ${open.env.RV}: dùng chung số PR với ${root} thì review_step không phân biệt được, xong review đó (action=end) hoặc mở phiên Pi khác`);
+    if (fromTool && !background) {
+      const reused = reuseOwnForeground(root, link);
+      if (reused) return reused;
+    }
     const quiet = flags.includes("--takeover") ? undefined : activeFor(root, link.pr);
     if (quiet !== undefined)
-      throw new Refusal(`PR #${link.pr} đang có runner làm việc, sự kiện cuối ${quiet} giây trước: hai runner cùng ghi một review sẽ giẫm lên nhau. Đợi nó xong hoặc dừng nó, hoặc ${fromTool ? "nhờ người dùng gõ /review-pr với --takeover (tool không có cờ này)" : "thêm --takeover"} nếu chắc nó đã chết`);
+      throw new Refusal(`PR #${link.pr} có sự kiện cuối ${quiet} giây trước: có thể một runner đang làm việc. Nếu đây là review foreground của chính phiên này, tiếp tục bằng review_step, không gọi lại review_start. Nếu có runner khác, đợi hoặc dừng nó; ${fromTool ? "nhờ người dùng gõ /review-pr với --takeover (tool không có cờ này)" : "thêm --takeover"} chỉ khi chắc runner cũ đã dừng`);
     const others = [...reviews.values()].filter((review) => !review.finished && review.pr !== link.pr);
     if (fromTool && others.length >= MAX_OPEN)
       throw new Refusal(`Đã có ${others.length} review đang mở (${others.map((review) => `#${review.pr}`).join(", ")}): xong bớt một cái (review_step action=end, mất khả năng tiếp tục review đó) rồi mới mở thêm, tối đa ${MAX_OPEN} mỗi phiên Pi; người dùng gõ /review-pr thì không bị giới hạn`);
@@ -664,9 +722,10 @@ export default function (pi: ExtensionAPI): void {
     const opened = parseBegin(begin.out);
     if (!opened) throw new Refusal(`Không đọc được đầu ra của begin: ${begin.out || "(rỗng)"}`);
     const { url, widget } = opened;
+    if (!opened.resumed) rmSync(join(gatesDir(root, pr), "reuse-head.sha"), { force: true });
     const previous = reviews.get(pr);
     if (previous) stop(previous);
-    const active: Active = { pr, script, env, widget };
+    const active: Active = { pr, script, env, widget, background };
     reviews.set(pr, active);
     if (ctx && ctx.hasUI !== false) watch(ctx, active);
     return {
@@ -779,5 +838,29 @@ export default function (pi: ExtensionAPI): void {
   });
 
   registerTool();
-  pi.on("session_shutdown", () => reviews.forEach(stop));
+  pi.on("session_shutdown", (event) => {
+    if (event.reason === "reload") {
+      const saved = [...reviews.values()].map(({ pr, env, background, finished }) => ({ pr, root: env.RV, background, finished }));
+      pi.appendEntry("review-pipeline-reload", { pid: process.pid, reviews: saved });
+    }
+    reviews.forEach(stop);
+  });
+  pi.on("session_start", (event, ctx) => {
+    if (event.reason !== "reload") return;
+    const entry = ctx.sessionManager.getBranch().slice().reverse().find((item) => item.type === "custom" && item.customType === "review-pipeline-reload");
+    const saved = entry?.data as { pid?: number; reviews?: { pr: string; root: string; background: boolean; finished?: boolean }[] } | undefined;
+    if (saved?.pid !== process.pid || !Array.isArray(saved.reviews)) return;
+    // review_start stores the resolved process.cwd() as RV, so compare against the same resolved root; a mismatch only ever fails safe (no restore).
+    const root = findRoot(realpathOr(ctx.cwd));
+    for (const item of saved.reviews) {
+      if (!root || item.root !== root || !/^\d+$/.test(item.pr) || typeof item.background !== "boolean") continue;
+      const review = fromDisk(item.pr, root);
+      if (!review || review.env.RV !== root) continue;
+      review.background = item.background;
+      review.finished = item.finished;
+      review.widget = join(gatesDir(root, item.pr), "widget.txt");
+      reviews.set(item.pr, review);
+      if (ctx.hasUI !== false && !review.finished) watch(ctx, review);
+    }
+  });
 }

@@ -10,7 +10,7 @@ process.env.SWAG_REVIEW_PYTHON = "python3";
 const { parsePrLink, parseBegin, readPipelineEnv, activeFor, STEP_MS, repoOf, splitFlags, findRoot, handbookOf, assembleTools, claimProjectRules, renderTimes, readPolicy, ruleRoots, projectRulesDir, readWidget, kickoff, withIdleWarning, IDLE_MS, STALE_TOOLS_MS, POLL_MS, default: reviewPipeline } =
   await import(`../extensions/review-pipeline.ts?test=${Date.now()}`);
 
-const STUB = `import json, os, pathlib, sys
+const STUB = `import json, os, pathlib, sys, time
 cmd, pr = sys.argv[1], sys.argv[2]
 work = pathlib.Path(__file__).resolve().parent / "work"
 work.mkdir(exist_ok=True)
@@ -19,6 +19,8 @@ with open(log, "a") as f:
     f.write(" ".join(sys.argv[1:]) + "\\n")
 (work / "policy.txt").write_text(" ".join(os.environ.get(k, "-") for k in ("WT_PREFIX", "GATES", "IMPACT_SECTIONS", "DRAFT_CHECK", "AUTHOR_PATTERN", "BASE_BRANCH", "K3S_SSH", "TRIGGERS", "WATCH_PATHS")) + "\\n")
 (work / "env.txt").write_text(" ".join(os.environ.get(k, "-") for k in ("REPO", "RV", "HANDBOOK", "REVIEWER", "RULES")) + "\\n")
+if os.environ.get("STUB_HANG_MS"):
+    time.sleep(int(os.environ["STUB_HANG_MS"]) / 1000)
 if cmd == "begin":
     if "STUB_REFUSE" in os.environ:
         print(os.environ["STUB_REFUSE"], file=sys.stderr)
@@ -29,8 +31,11 @@ if cmd == "begin":
     if "STUB_STDERR" in os.environ:
         print(os.environ["STUB_STDERR"], file=sys.stderr)
 elif cmd == "done":
-    print("VERDICT bước 01 comments: fail")
-    sys.exit(10)
+    if len(sys.argv) > 3 and sys.argv[3] == "05":
+        print("VERDICT bước 05 draft: " + os.environ.get("STUB_05", "pass"))
+    else:
+        print("VERDICT bước 01 comments: fail")
+        sys.exit(10)
 elif "traceback" in sys.argv:
     print("Traceback (most recent call last): boom", file=sys.stderr)
     sys.exit(1)
@@ -65,12 +70,12 @@ function repo(
   return { root, work: join(engine, "v2", "work"), engine, globalRules };
 }
 
-function setup() {
+function setup(entries: { type: string; customType: string; data: unknown }[] = []) {
   const sent: string[] = [];
   const commands: Record<string, (args: string, ctx: unknown) => Promise<void>> = {};
   type ToolFn = (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }>;
   const tools: Record<string, ToolFn | undefined> = {};
-  const handlers: Record<string, () => void> = {};
+  const handlers: Record<string, (event?: { reason: string }, context?: unknown) => void> = {};
   reviewPipeline({
     registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
       commands[name] = command.handler;
@@ -78,9 +83,10 @@ function setup() {
     registerTool: (tool: { name: string; execute: (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }> }) => {
       tools[tool.name] = tool.execute;
     },
-    on: (event: string, handler: () => void) => {
-      handlers[event] = handler;
+    on: (event: string, handler: (event: { reason: string }, context: never) => void) => {
+      handlers[event] = (value = { reason: "quit" }, context) => handler(value, context as never);
     },
+    appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
     sendUserMessage: (text: string) => sent.push(text),
   });
   const notes: string[] = [];
@@ -95,7 +101,7 @@ function setup() {
       setStatus: (_key: string, text: string | undefined) => statuses.push(text),
     },
   });
-  return { sent, commands, tools, handlers, notes, widgets, statuses, ctx };
+  return { sent, commands, tools, handlers, notes, widgets, statuses, ctx, entries };
 }
 
 test("parsePrLink reads a GitHub PR link, with or without scheme and trailing path, and nothing else", () => {
@@ -509,6 +515,8 @@ test("kickoff for a background run wraps the task, ends it after step 05 and lea
   const foreground = kickoff("swaglive/swag-server", "me", RULES, "19233", "http://u");
   assert.doesNotMatch(foreground, /review-runner|KHÔNG làm bước 06/);
   assert.match(foreground, /Dừng sau bước 05/);
+  assert.match(foreground, /đã mở.*không gọi lại review_start hoặc \/review-pr/i);
+  assert.match(text, /đã mở.*không gọi lại review_start hoặc \/review-pr/i);
 });
 
 test("/review-pr --bg keeps --bg away from begin and hands the agent a background kickoff", async () => {
@@ -557,6 +565,142 @@ test("review_start with background=false hands back the foreground kickoff", asy
   const text = (await inCheckout(root, () => tools.review_start!("1", { link: "https://github.com/swaglive/swag-server/pull/19233", background: false }))).content[0].text;
   assert.doesNotMatch(text, /review-runner/);
   assert.match(text, /Dừng sau bước 05/);
+});
+
+test("review_start reuses its own foreground review without starting again, but refuses a background review or a different owner", async () => {
+  const { root, work } = repo();
+  const { tools, handlers } = setup();
+  const link = "https://github.com/swaglive/swag-server/pull/19233";
+  const start = (url = link, background = false) => inCheckout(root, () => tools.review_start!("1", { link: url, background }));
+  await start();
+  const events = writeEvents(root, "19233", ["begin", "start"]);
+  const owner = join(dirname(events), "owner");
+  writeFileSync(owner, String(process.pid));
+  const head = join(dirname(events), "head.sha");
+  const snapshot = join(dirname(events), "reuse-head.sha");
+  writeFileSync(head, "a".repeat(40) + "\n");
+  const resumed = await start();
+  assert.match(resumed.content[0].text, /tiếp tục.*review_step/i);
+  assert.match(resumed.content[0].text, /reuse-head\.sha.*so sánh.*head.*đổi hoặc không biết.*làm lại.*01.*05/i);
+  writeFileSync(head, "b".repeat(40) + "\n");
+  await start();
+  assert.equal(readFileSync(snapshot, "utf8"), "a".repeat(40) + "\n");
+  assert.deepEqual(readWidget(join(work, "calls.txt")), [`begin 19233 --owner ${process.pid}`]);
+  await assert.rejects(start("https://github.com/swaglive/other/pull/19233"), /runner|không phải/);
+  await assert.rejects(start(link, true), /runner/);
+  writeFileSync(owner, "999999999");
+  await assert.rejects(start(), /runner/);
+  writeFileSync(owner, String(process.pid));
+  for (const verdict of ["pass", "manual"]) {
+    writeFileSync(snapshot, "a".repeat(40) + "\n");
+    process.env.STUB_05 = verdict;
+    await tools.review_step!("2", { action: "done", step: "05", pr: "19233" });
+    assert.equal(existsSync(snapshot), false, verdict);
+  }
+  delete process.env.STUB_05;
+  writeEvents(root, "19233", ["begin", "start", "end"]);
+  await start();
+  assert.equal(readWidget(join(work, "calls.txt"))?.length, 4);
+  handlers.session_shutdown();
+
+  const other = repo();
+  const bg = setup();
+  await inCheckout(other.root, () => bg.tools.review_start!("1", { link }));
+  const bgEvents = writeEvents(other.root, "19233", ["begin", "start"]);
+  writeFileSync(join(dirname(bgEvents), "owner"), String(process.pid));
+  await assert.rejects(inCheckout(other.root, () => bg.tools.review_start!("1", { link, background: false })), /runner/);
+  bg.handlers.session_shutdown();
+});
+
+test("review_step refuses a second call on the same review while one runs, and review_start reuse waits for the running step", async () => {
+  const { root } = repo();
+  const { tools, handlers } = setup();
+  const link = "https://github.com/swaglive/swag-server/pull/19233";
+  await inCheckout(root, () => tools.review_start!("1", { link, background: false }));
+  const events = writeEvents(root, "19233", ["begin", "start"]);
+  writeFileSync(join(dirname(events), "owner"), String(process.pid));
+  process.env.STUB_HANG_MS = "400";
+  let running: Promise<{ content: { text: string }[] }>;
+  try {
+    running = inCheckout(root, () => tools.review_step!("2", { action: "start", step: "00", pr: "19233" }));
+    await assert.rejects(
+      inCheckout(root, () => tools.review_step!("3", { action: "note", step: "00", message: "x", pr: "19233" })),
+      /đang có một review_step chạy trong phiên này.*đợi nó xong/,
+    );
+    await assert.rejects(
+      inCheckout(root, () => tools.review_start!("4", { link, background: false })),
+      /đang có một bước chạy trong phiên này.*đợi bước đó xong.*không mở runner thứ hai/,
+    );
+  } finally {
+    delete process.env.STUB_HANG_MS;
+  }
+  assert.equal((await running).content[0].text, "ok start");
+  handlers.session_shutdown();
+});
+
+test("a concurrent step 05 done cannot steal the reuse snapshot: reuse waits for it, then keeps the old head", async () => {
+  const { root } = repo();
+  const { tools, handlers } = setup();
+  const link = "https://github.com/swaglive/swag-server/pull/19233";
+  await inCheckout(root, () => tools.review_start!("1", { link, background: false }));
+  const events = writeEvents(root, "19233", ["begin", "start"]);
+  const gates = dirname(events);
+  writeFileSync(join(gates, "owner"), String(process.pid));
+  const old = "a".repeat(40) + "\n";
+  writeFileSync(join(gates, "head.sha"), old);
+  process.env.STUB_HANG_MS = "400";
+  let done: Promise<{ content: { text: string }[] }>;
+  try {
+    done = inCheckout(root, () => tools.review_step!("2", { action: "done", step: "05", pr: "19233" }));
+    await assert.rejects(inCheckout(root, () => tools.review_start!("3", { link, background: false })), /đang có một bước chạy trong phiên này/);
+  } finally {
+    delete process.env.STUB_HANG_MS;
+  }
+  await done;
+  const reused = await inCheckout(root, () => tools.review_start!("4", { link, background: false }));
+  assert.match(reused.content[0].text, /tiếp tục.*review_step/i);
+  assert.equal(readFileSync(join(gates, "reuse-head.sha"), "utf8"), old);
+  handlers.session_shutdown();
+});
+
+test("reload restores foreground ownership but does not turn a background review into a foreground one", async () => {
+  for (const background of [false, true]) {
+    const { root, work } = repo();
+    const before = setup();
+    const link = "https://github.com/swaglive/swag-server/pull/19233";
+    await inCheckout(root, () => before.tools.review_start!("1", { link, background }));
+    const events = writeEvents(root, "19233", ["begin", "start"]);
+    writeFileSync(join(dirname(events), "owner"), String(process.pid));
+    before.handlers.session_shutdown({ reason: "reload" });
+    const saved = before.entries[before.entries.length - 1].data as { reviews: Record<string, unknown>[] };
+    saved.reviews[0].script = "/tmp/untrusted-script";
+    saved.reviews[0].env = { RV: "/tmp/untrusted-root" };
+    const after = setup(before.entries);
+    after.handlers.session_start({ reason: "reload" }, { ...after.ctx(root), sessionManager: { getBranch: () => after.entries } });
+    const start = () => inCheckout(root, () => after.tools.review_start!("1", { link, background: false }));
+    if (background) await assert.rejects(start(), /runner/);
+    else assert.match((await start()).content[0].text, /tiếp tục.*review_step/i);
+    assert.equal(readWidget(join(work, "calls.txt"))?.length, 1);
+    assert.equal((await after.tools.review_step!("2", { action: "start", step: "00", pr: "19233" })).content[0].text, "ok start");
+    after.handlers.session_shutdown();
+  }
+});
+
+test("reload restores nothing from a saved review whose root, pr or mode was altered", async () => {
+  const link = "https://github.com/swaglive/swag-server/pull/19233";
+  for (const tamper of [{ root: "/tmp/elsewhere" }, { pr: "../x" }, { background: "no" }]) {
+    const { root } = repo();
+    const before = setup();
+    await inCheckout(root, () => before.tools.review_start!("1", { link, background: false }));
+    const events = writeEvents(root, "19233", ["begin", "start"]);
+    writeFileSync(join(dirname(events), "owner"), String(process.pid));
+    before.handlers.session_shutdown({ reason: "reload" });
+    Object.assign((before.entries[before.entries.length - 1].data as { reviews: object[] }).reviews[0], tamper);
+    const after = setup(before.entries);
+    after.handlers.session_start({ reason: "reload" }, { ...after.ctx(root), sessionManager: { getBranch: () => after.entries } });
+    await assert.rejects(inCheckout(root, () => after.tools.review_step!("2", { action: "note", step: "00", message: "x" })), /Không có review đang chạy/, JSON.stringify(tamper));
+    after.handlers.session_shutdown();
+  }
 });
 
 test("review_start refuses a bad link, a checkout that is not the PR's repo and an eleventh open review, but not a rerun of an open one", async () => {
@@ -627,8 +771,8 @@ test("/review-pr and review_start refuse a PR that another runner wrote to in th
 
   writeEvents(root, "19323", ["begin", "start"], 10_000);
   await commands["review-pr"](link, ctx(root));
-  assert.match(notes.at(-1) ?? "", /PR #19323 đang có runner làm việc, sự kiện cuối \d+ giây trước.*--takeover/);
-  await assert.rejects(inCheckout(root, () => tools.review_start!("1", { link })), /đang có runner làm việc.*tool không có cờ này/);
+  assert.match(notes.at(-1) ?? "", /PR #19323 có sự kiện cuối \d+ giây trước.*có thể một runner đang làm việc.*--takeover/);
+  await assert.rejects(inCheckout(root, () => tools.review_start!("1", { link })), /sự kiện cuối.*tiếp tục bằng review_step.*runner khác.*tool không có cờ này/);
   assert.doesNotMatch(notes.at(-1) ?? "", /tool không có cờ này/);
   assert.equal(begins(), 0);
 
@@ -637,7 +781,7 @@ test("/review-pr and review_start refuse a PR that another runner wrote to in th
 
   writeEvents(root, "19323", ["begin", "start"], 10 * 60_000);
   await commands["review-pr"](link, ctx(root));
-  assert.match(notes.at(-1) ?? "", /đang có runner làm việc/);
+  assert.match(notes.at(-1) ?? "", /có thể một runner đang làm việc/);
   assert.equal(begins(), 1);
 
   writeEvents(root, "19323", ["begin", "done"], IDLE_MS + 1000);

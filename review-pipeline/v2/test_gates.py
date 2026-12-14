@@ -428,6 +428,28 @@ elif 'issues/9' in a[1]:
             self.run_gate('develop', '', '', work)
             self.assertRegex((work / 'head.sha').read_text(), r'^[0-9a-f]{40}\n$')
 
+    def test_a_failed_intake_keeps_the_head_it_recorded_before(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = pathlib.Path(tmp) / 'gates'
+            work.mkdir()
+            (work / 'head.sha').write_text('a' * 40 + '\n')
+            code, _ = self.run_gate('feat/parent', '## PR Dependencies\n- None\n', '', work)
+            self.assertEqual(code, 1)
+            self.assertEqual((work / 'head.sha').read_text(), 'a' * 40 + '\n')
+            self.assertFalse((work / 'reuse-head.sha').exists())
+
+    def test_the_head_before_a_move_is_kept_once_across_later_intakes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = pathlib.Path(tmp) / 'gates'
+            work.mkdir()
+            before = 'a' * 40 + '\n'
+            (work / 'head.sha').write_text(before)
+            for _ in range(2):
+                code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', work)
+                self.assertEqual(code, 0, out)
+                self.assertEqual((work / 'reuse-head.sha').read_text(), before)
+                self.assertNotEqual((work / 'head.sha').read_text(), before)
+
     def test_develop_passes(self):
         code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '')
         self.assertIn('PASS   base=develop', out)

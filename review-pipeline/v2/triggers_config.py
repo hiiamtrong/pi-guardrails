@@ -38,11 +38,12 @@ DEFAULTS = {
     'crossFile': None,
     'crossDirs': None,
     'flagPaths': None,
+    'sentry': None,
     'crossByExt': {},
     'sourceExt': SOURCE_EXT,
     'configExt': CONFIG_EXT,
 }
-REGEX_KEYS = ('delete', 'rolloutPath', 'rolloutLine', 'descRollout', 'flag', 'cross', 'crossFile', 'crossDirs', 'flagPaths')
+REGEX_KEYS = ('delete', 'rolloutPath', 'rolloutLine', 'descRollout', 'flag', 'cross', 'crossFile', 'crossDirs', 'flagPaths', 'sentry')
 LIST_KEYS = ('sourceExt', 'configExt')
 TEST_PATH = re.compile(r'(^|/)(tests?|__tests__|spec)/|(_test|\.test|\.spec)\.\w+$|(^|/)test_[^/]*$')
 

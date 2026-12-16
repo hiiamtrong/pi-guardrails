@@ -4,7 +4,7 @@ Usage: python3.12 scan_triggers.py <worktree> <base> <head> [description.txt]   
 Mô tả chỉ được thêm trigger, không bớt: bước index chạy tay của #18729 chỉ nằm trong Rollout Plan.
 TSV: trigger, path:line, hàm bao quanh, code. Không có gì thì in NONE.
 Từ khoá của từng trigger nằm trong triggers_config.py; một repo đổi chúng bằng khoá `triggers` của pipeline.json.
-Trigger: DATA_DELETE, ROLLOUT_MANUAL, CROSS_SERVICE (dòng đổi), CROSS_FILE (cả file), FLAG_SLACK, CONFIG_UNREAD, VALUE_ORIGIN (chỉ Python).
+Trigger: DATA_DELETE, ROLLOUT_MANUAL, CROSS_SERVICE (dòng đổi), CROSS_FILE (cả file), FLAG_SLACK, CONFIG_UNREAD, VALUE_ORIGIN (chỉ Python), SENTRY_REVIEW (opt-in).
 """
 import ast
 import os
@@ -64,6 +64,15 @@ def scan_hunk(wt, head, path, hunk, cache, out):
     if tc.is_test(path):
         return
     src = cache.setdefault(path, git(wt, 'show', f'{head}:{path}').splitlines())
+    # Heuristic: sensitive data elsewhere in the file can reach a newly changed error path too.
+    # It cannot follow values across files; upgrade to data-flow analysis when available.
+    removed = '\n'.join(t for k, _, t in hunk if k == '-')
+    if V.sentry and path not in cache.setdefault('sentry-seen', set()) and V.sentry.search('\n'.join(src) + '\n' + removed):
+        changed = next(((k, n) for k, n, t in hunk if k != ' ' and t.strip()), None)
+        if changed:
+            k, n = changed
+            cache['sentry-seen'].add(path)
+            out.append(('SENTRY_REVIEW', f'{path}:{n}' if k == '+' else f'{path}:-{n}', '-', '(sensitive data or Sentry in changed file)'))
     cross = V.crossByExt.get(tc.ext(path), V.cross)
     for i, (k, n, t) in enumerate(hunk):
         c = code_part(t)
@@ -218,6 +227,10 @@ def main(wt, base, head, desc=None):
         if V.descRollout.search(line):
             out.append(('ROLLOUT_MANUAL', f'description:{n}', '-', line.strip()[:120]))
     config_unread(wt, base, head, out)
+    if V.sentry:
+        for p in git(wt, 'diff', '--name-only', '--diff-filter=D', base, head).splitlines():
+            if tc.ext(p) in V.sourceExt and not tc.is_test(p) and V.sentry.search(git(wt, 'show', f'{base}:{p}')):
+                out.append(('SENTRY_REVIEW', f'{p}:-1', '-', '(sensitive data or Sentry in deleted file)'))
     path, hunk, cache, new_no, old_no = None, [], {}, 0, 0
     for line in git(wt, 'diff', '-U3', base, head, '--', *[f'*.{e}' for e in sorted(V.sourceExt)]).splitlines():
         if line.startswith('diff --git'):

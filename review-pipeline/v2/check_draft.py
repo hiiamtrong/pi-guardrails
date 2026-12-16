@@ -371,6 +371,36 @@ def check_config(text, rows, event, override):
             say('FAIL', 'config-gap', f'{r[3]}: "không ai đọc" mà vẫn APPROVE (swag-openim #66: khai báo không có nghĩa là được dùng)')
 
 
+def check_sentry(text, rows, event, root, head, pr):
+    """Require a per-file disposition; matching evidence is not proof the probe is correct."""
+    sec = section(text, 'Kiểm tra Sentry') or ''
+    for row in rows:
+        path = row[1].rsplit(':', 1)[0]
+        prefix = f'- `{path}`: '
+        lines = [line[len(prefix):] for line in sec.splitlines() if line.startswith(prefix)]
+        ok = False
+        if len(lines) == 1:
+            value = lines[0]
+            if value.startswith('not-applicable | '):
+                reason = value.removeprefix('not-applicable | ').strip()
+                ok = len(reason) >= 20 and not re.match(r'(?i)(chưa|unknown|n/a|không biết)', reason)
+            elif value.startswith('checked | '):
+                ref = value.removeprefix('checked | ').strip().strip('`')
+                evidence_root = pathlib.Path(root, 'evidence')
+                base = evidence_root / pr if pr and re.fullmatch(r'\d+', pr) else None
+                file = (pathlib.Path(root) / ref).resolve()
+                if (base and not evidence_root.is_symlink() and not base.is_symlink()
+                        and ref.startswith(f'evidence/{pr}/') and file.is_relative_to(base.resolve())
+                        and file.is_file() and head):
+                    evidence = file.read_text(errors='replace')
+                    results = re.findall(r'(?m)^Result:.*$', evidence)
+                    ok = (f'Reviewed head: {head}' in evidence.splitlines()
+                          and f'Sentry path: {path}' in evidence.splitlines()
+                          and len(results) == 1 and bool(re.fullmatch(r'Result: PASS .{10,}', results[0])))
+        status = 'PASS' if ok else 'FAIL' if event == 'APPROVE' else 'MANUAL'
+        say(status, 'sentry', f'{path}: ' + ('có hồ sơ, cần người kiểm probe' if ok else 'thiếu hồ sơ Sentry hợp lệ, chưa thể APPROVE'))
+
+
 def run_outside(a, text, body, event, override, root, final):
     """The checks of step 04. `final` is False when the body is not written yet (gate 04): the checks that quote the body wait for gate 05."""
     check_deletes(text, body, tsv(a.triggers, 'DATA_DELETE'), a.wt, root, event, override, final)
@@ -389,6 +419,10 @@ def run_outside(a, text, body, event, override, root, final):
     rows = tsv(a.triggers, 'CONFIG_UNREAD')
     if rows:
         check_config(text, rows, event, override)
+    rows = tsv(a.triggers, 'SENTRY_REVIEW')
+    if rows and final:
+        head = subprocess.run(['git', '-C', a.wt, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        check_sentry(text, rows, event, root, head, a.pr)
 
 
 def main():
@@ -400,6 +434,7 @@ def main():
     ap.add_argument('--step', choices=['04'], help='chỉ chạy các kiểm tra của bước 04 (chưa có body, nên bỏ các kiểm tra cần body)')
     ap.add_argument('--rv', default=os.environ.get('RV'), required='RV' not in os.environ)
     ap.add_argument('--evid-root', help='thư mục chứa evidence/, mặc định <rv>/reports/reviews')
+    ap.add_argument('--pr', help='số PR, cần để đối chiếu bằng chứng Sentry')
     a = ap.parse_args()
     POINTS[:] = points_from_template(os.environ.get('RULES'))
     root = a.evid_root or f'{a.rv}/reports/reviews'

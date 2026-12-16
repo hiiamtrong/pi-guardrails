@@ -50,7 +50,7 @@ outside_check() {
 [ -n "${DRAFT_CHECK:-}" ] || gate 04 outside outside_check
 draft_check() {
   if [ -n "${DRAFT_CHECK:-}" ]; then python3.12 "$T/$DRAFT_CHECK" "$DRAFT" --wt "$WT" --head "$HEAD"; return; fi
-  python3.12 "$T/check_draft.py" "$DRAFT" --triggers "$WORK/triggers.tsv" --expected "$WORK/expected.tsv" --wt "$WT" --labels "$LABELS" --rv "$RV" --evid-root "$(dirname "$(dirname "$EVID")")"
+  python3.12 "$T/check_draft.py" "$DRAFT" --triggers "$WORK/triggers.tsv" --expected "$WORK/expected.tsv" --wt "$WT" --labels "$LABELS" --rv "$RV" --evid-root "$(dirname "$(dirname "$EVID")")" --pr "$N"
 }
 gate 05 draft draft_check
 pin_ok() {

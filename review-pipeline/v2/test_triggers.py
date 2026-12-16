@@ -30,7 +30,10 @@ def scan(before, after, path='app/x.py', triggers=None, extra=None):
         git(wt, 'commit', '-qm', 'base')
         for p, text in {path: after, **(extra or {}).get('after', {})}.items():
             (wt / p).parent.mkdir(parents=True, exist_ok=True)
-            (wt / p).write_text(text)
+            if text is None:
+                (wt / p).unlink()
+            else:
+                (wt / p).write_text(text)
         git(wt, 'add', '-A')
         git(wt, 'commit', '-qm', 'head')
         env = {k: v for k, v in os.environ.items() if k != 'TRIGGERS'}
@@ -108,6 +111,58 @@ class RepoVocabulary(unittest.TestCase):
             self.assertEqual(r.stdout, '')
 
 
+class SentryTrigger(unittest.TestCase):
+    vocab = {'sentry': r'(?i)(token|secret|sentry)'}
+
+    def test_opt_in_finds_a_changed_error_path_with_token_elsewhere_in_file(self):
+        before = 'def f(token):\n    return token\n'
+        after = 'def f(token):\n    logger.exception("failed")\n    return token\n'
+        r, rows = scan(before, after, triggers=self.vocab)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([r[1] for r in rows if r[0] == 'SENTRY_REVIEW'], ['app/x.py:2'])
+
+    def test_a_removed_secret_still_triggers(self):
+        _, rows = scan('token = request.token\n', 'logger.exception("failed")\n', triggers=self.vocab)
+        self.assertIn('SENTRY_REVIEW', kinds(rows))
+
+    def test_a_signature_only_change_with_removed_token_triggers(self):
+        _, rows = scan('def f(token):\n    return 1\n', 'def f(user):\n    return 1\n', triggers=self.vocab)
+        self.assertIn('SENTRY_REVIEW', kinds(rows))
+
+    def test_string_only_change_in_multiline_log_triggers(self):
+        before = 'logger.error(\n    "token=%s",\n    value,\n)\n'
+        after = before.replace('token=%s', 'token=%s leaked')
+        _, rows = scan(before, after, triggers=self.vocab)
+        self.assertIn('SENTRY_REVIEW', kinds(rows))
+
+    def test_a_changed_starred_argument_triggers(self):
+        before = 'send(\n    * token,\n)\n'
+        after = before.replace('token', 'secret')
+        _, rows = scan(before, after, triggers=self.vocab)
+        self.assertIn('SENTRY_REVIEW', kinds(rows))
+
+    def test_deleted_sensitive_file_triggers_but_deleted_test_does_not(self):
+        for path, expected in [('app/x.py', True), ('tests/test_x.py', False)]:
+            r, rows = scan('token = 1\n', None, path, triggers=self.vocab)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual('SENTRY_REVIEW' in kinds(rows), expected)
+
+    def test_default_is_off_and_unrelated_files_and_tests_do_not_trigger(self):
+        before, after = 'token = 1\n', 'token = 2\n'
+        for path, vocab in [('app/x.py', None), ('tests/test_x.py', self.vocab)]:
+            _, rows = scan(before, after, path, triggers=vocab)
+            self.assertNotIn('SENTRY_REVIEW', kinds(rows))
+        _, rows = scan('x = 1\n', 'x = 2\n', triggers=self.vocab)
+        self.assertNotIn('SENTRY_REVIEW', kinds(rows))
+
+    def test_one_file_gets_one_trigger_even_with_separate_hunks(self):
+        before = 'token = 1\n' + ''.join(f'x{i} = 1\n' for i in range(12)) + 'tail = 1\n'
+        after = before.replace('x0 = 1', 'x0 = 2').replace('tail = 1', 'tail = 2')
+        _, rows = scan(before, after, triggers=self.vocab)
+        self.assertEqual(kinds(rows).count('SENTRY_REVIEW'), 1)
+        self.assertEqual(sum(r[0] == 'SENTRY_REVIEW' for r in rows), 1)
+
+
 class ConfigUnread(unittest.TestCase):
     def test_a_setting_nobody_reads_is_listed_and_one_that_code_reads_is_not(self):
         _, rows = scan('app = 1\n', "READ_TIMEOUT = os.environ['READ_TIMEOUT']\n", 'app/code.py',
@@ -136,6 +191,90 @@ def load_check_draft():
     finally:
         sys.argv = old
     return module
+
+
+class SentryGate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.evidence = self.root / 'evidence' / '1' / 'sentry.txt'
+        self.evidence.parent.mkdir(parents=True)
+        self.head = 'a' * 40
+        self.rows = [('SENTRY_REVIEW', 'app/x.py:2', '-', '')]
+        self.cd = load_check_draft()
+
+    def run_gate(self, disposition='', event='APPROVE'):
+        text = '## Kiểm tra Sentry\n\n' + disposition + '\n'
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.cd.check_sentry(text, self.rows, event, str(self.root), self.head, '1')
+        return out.getvalue()
+
+    def test_missing_or_unchecked_cannot_approve_but_can_comment(self):
+        self.assertIn('FAIL', self.run_gate())
+        self.assertIn('FAIL', self.run_gate('- `app/x.py`: chưa kiểm'))
+        self.assertIn('MANUAL', self.run_gate('', 'COMMENT'))
+
+    def test_checked_needs_real_evidence_bound_to_head_and_source_and_pass(self):
+        row = '- `app/x.py`: checked | evidence/1/sentry.txt'
+        self.assertIn('FAIL', self.run_gate(row))
+        for content in ['', 'Reviewed head: ' + 'b' * 40 + '\nSentry path: app/x.py\nResult: PASS marker absent\n',
+                        'Reviewed head: ' + self.head + '\nSentry path: other.py\nResult: PASS marker absent\n',
+                        'Reviewed head: ' + self.head + '\nSentry path: app/x.py\nResult: FAIL marker leaked\n',
+                        'Reviewed head: ' + self.head + '\nSentry path: app/x.py\nResult: PASS marker absent\nResult: FAIL marker leaked\n']:
+            self.evidence.write_text(content)
+            self.assertIn('FAIL', self.run_gate(row), content)
+        self.evidence.write_text(f'Reviewed head: {self.head}\nSentry path: app/x.py\nResult: PASS fake marker absent\n')
+        self.assertIn('PASS', self.run_gate(row))
+        self.assertIn('FAIL', self.run_gate(row + '\n' + row))
+
+    def test_false_positive_needs_a_specific_reason_and_cannot_escape_evidence_root(self):
+        self.assertIn('FAIL', self.run_gate('- `app/x.py`: not-applicable | n/a'))
+        self.assertIn('PASS', self.run_gate('- `app/x.py`: not-applicable | This is an unrelated lexical token in a parser.'))
+        self.assertIn('FAIL', self.run_gate('- `app/x.py`: checked | evidence/../outside.txt'))
+
+    def test_other_pr_and_symlinked_evidence_root_are_refused(self):
+        content = f'Reviewed head: {self.head}\nSentry path: app/x.py\nResult: PASS fake marker absent\n'
+        other = self.root / 'evidence' / '2' / 'sentry.txt'
+        other.parent.mkdir()
+        other.write_text(content)
+        self.assertIn('FAIL', self.run_gate('- `app/x.py`: checked | evidence/2/sentry.txt'))
+        self.evidence.write_text(content)
+        outside = self.root / 'outside'
+        (self.root / 'evidence').rename(outside)
+        (self.root / 'evidence').symlink_to(outside, target_is_directory=True)
+        self.assertIn('FAIL', self.run_gate('- `app/x.py`: checked | evidence/1/sentry.txt'))
+
+    def test_scanner_output_reaches_final_cli_gate(self):
+        wt = self.root / 'wt'
+        wt.mkdir()
+        git(wt, 'init', '-q')
+        (wt / 'app').mkdir()
+        (wt / 'app/x.py').write_text('def f(token):\n    return token\n')
+        git(wt, 'add', '-A')
+        git(wt, 'commit', '-qm', 'base')
+        (wt / 'app/x.py').write_text('def f(token):\n    logger.exception("failed")\n    return token\n')
+        git(wt, 'add', '-A')
+        git(wt, 'commit', '-qm', 'head')
+        head = subprocess.run(['git', '-C', str(wt), 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+        env = dict(os.environ, TRIGGERS=json.dumps({'sentry': 'token'}))
+        scanned = subprocess.run([sys.executable, str(HERE / 'scan_triggers.py'), str(wt), 'HEAD~1', 'HEAD'],
+                                 capture_output=True, text=True, env=env, check=True)
+        triggers = self.root / 'triggers.tsv'
+        triggers.write_text(scanned.stdout)
+        expected = self.root / 'expected.tsv'
+        expected.write_text('NONE\n')
+        draft = self.root / 'draft.md'
+        draft.write_text(f'Planned event: `APPROVE`\nReviewed head: `{head}`\n')
+        cmd = [sys.executable, str(HERE / 'check_draft.py'), str(draft), '--triggers', str(triggers), '--expected', str(expected),
+               '--wt', str(wt), '--rv', str(self.root), '--evid-root', str(self.root), '--pr', '1']
+        result = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        self.assertIn('FAIL   sentry', result.stdout)
+        self.evidence.write_text(f'Reviewed head: {head}\nSentry path: app/x.py\nResult: PASS fake marker absent\n')
+        draft.write_text(draft.read_text() + '\n## Kiểm tra Sentry\n- `app/x.py`: checked | evidence/1/sentry.txt\n')
+        result = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        self.assertIn('PASS   sentry', result.stdout)
 
 
 class DraftGate(unittest.TestCase):

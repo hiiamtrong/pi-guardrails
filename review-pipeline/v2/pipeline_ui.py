@@ -66,7 +66,7 @@ def collect(work, rows):
     if rows.get('05', 'PASS') != 'PASS' and status_of(draft) != 'fail':
         unreported.append('05')
     if draft is not None:
-        steps['04'] = [i for i in draft if STEP04.match(i['name'])]
+        steps['04'] = [i for i in draft if STEP04.match(i['name']) or i['name'] == 'consumer']
         steps['05'] = [i for i in draft if not STEP04.match(i['name'])]
     for num in unreported:
         log = work / ('05-draft.log' if num == '05' else f'{LOGS[num]}.log')

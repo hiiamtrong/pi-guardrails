@@ -12,6 +12,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import triggers_config as tc  # noqa: E402
 from check_local_paths import LOCAL_ONLY  # noqa: E402
+import consumer_impact
 
 DEFAULT_POINTS = ['Breaks current production behaviour', 'Feature flag', 'Serious bug', 'Architecture',
                   'Style and conventions', 'AI misuse', 'Hard to follow']
@@ -401,9 +402,30 @@ def check_sentry(text, rows, event, root, head, pr):
         say(status, 'sentry', f'{path}: ' + ('có hồ sơ, cần người kiểm probe' if ok else 'thiếu hồ sơ Sentry hợp lệ, chưa thể APPROVE'))
 
 
+def check_consumers(a, text, event, root, final):
+    contract = bool(tsv(a.triggers, 'CONSUMER_CONTRACT'))
+    if a.pr and re.fullmatch(r'\d+', a.pr):
+        head = subprocess.run(['git', '-C', a.wt, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        path = pathlib.Path(root, 'evidence', a.pr, 'consumer-impact.json')
+        sec = section(text, 'Consumer impact') or ''
+        changed = consumer_impact.read_changed(a.changed) if a.changed else None
+        errors = consumer_impact.check(path, head, contract, sec, event, a.wt, changed)
+        for error in errors:
+            say('FAIL', 'consumer', error)
+        if not errors and (contract or path.exists()):
+            if final:
+                # Not named `consumer`: pipeline_ui files that name under step 04, and a step 04 that waits for a human is the bug this avoids.
+                say('MANUAL', 'consumer-review', 'hồ sơ đủ cấu trúc; người kiểm citation, coverage và kết luận')
+            else:
+                say('PASS', 'consumer', 'hồ sơ consumer đủ cấu trúc tại bước 04; truy vết và kết luận kiểm ở bước 05')
+    elif contract:
+        say('FAIL', 'consumer', 'cần --pr để kiểm consumer impact')
+
+
 def run_outside(a, text, body, event, override, root, final):
     """The checks of step 04. `final` is False when the body is not written yet (gate 04): the checks that quote the body wait for gate 05."""
     check_deletes(text, body, tsv(a.triggers, 'DATA_DELETE'), a.wt, root, event, override, final)
+    check_consumers(a, text, event, root, final)
     if tsv(a.triggers, 'ROLLOUT_MANUAL'):
         check_rollout(text, body, [l for l in a.labels.split(',') if l], event, override, final)
     if final and tsv(a.triggers, 'FLAG_SLACK'):
@@ -435,6 +457,7 @@ def main():
     ap.add_argument('--rv', default=os.environ.get('RV'), required='RV' not in os.environ)
     ap.add_argument('--evid-root', help='thư mục chứa evidence/, mặc định <rv>/reports/reviews')
     ap.add_argument('--pr', help='số PR, cần để đối chiếu bằng chứng Sentry')
+    ap.add_argument('--changed', help='file liệt kê các path PR đổi: lý do not_applicable phải trích một trong số đó')
     a = ap.parse_args()
     POINTS[:] = points_from_template(os.environ.get('RULES'))
     root = a.evid_root or f'{a.rv}/reports/reviews'

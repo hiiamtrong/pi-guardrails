@@ -35,22 +35,34 @@ LABELS=$(gh api "repos/$REPO/issues/$N" --jq '[.labels[].name]|join(",")') || ex
 gate 00 intake "$T/gate_intake.sh" "$N" "$WT"
 gate 01 comments env ${SEEN:+SEEN=$SEEN} "$T/gate_comments.sh" "$N" "$DRAFT" "$AS_OF"
 gh api "repos/$REPO/pulls/$N" --jq .body > "$WORK/description.txt" || exit 2
-if [ -z "${DRAFT_CHECK:-}" ] && { [ -z "${GATES:-}" ] || [[ " $GATES " == *" 04 "* ]] || [[ " $GATES " == *" 05 "* ]]; }; then
+if [ -z "${DRAFT_CHECK:-}" ] && { [ -z "${GATES:-}" ] || [[ " $GATES " == *" 02 "* ]] || [[ " $GATES " == *" 04 "* ]] || [[ " $GATES " == *" 05 "* ]]; }; then
   python3.12 "$T/scan_triggers.py" "$WT" "$BASE" "$HEAD" "$WORK/description.txt" > "$WORK/triggers.tsv" || { echo "ABORT: scan_triggers.py failed" >&2; exit 2; }
   python3.12 "$T/scan_expected.py" "$WT" "$BASE" "$HEAD" > "$WORK/expected.tsv" || { echo "ABORT: scan_expected.py failed" >&2; exit 2; }
 else
   : > "$WORK/triggers.tsv"; : > "$WORK/expected.tsv"
 fi
-gate 02 impact-map python3.12 "$T/check_impact.py" "$EVID/impact-map.txt" --head "$HEAD" --base "$BASE" --sections "${IMPACT_SECTIONS:-8}"
-git -C "$WT" diff --name-only "$BASE" "$HEAD" > "$WORK/changed.txt" || exit 2
+map_check() {
+  python3.12 "$T/check_impact.py" "$EVID/impact-map.txt" --head "$HEAD" --base "$BASE" --sections "${IMPACT_SECTIONS:-8}" || return $?
+  # A tools folder built before this script was installed has no consumer_impact.py link: fall back to the engine it links to, never skip the check.
+  local c="$T/consumer_impact.py"
+  [ -f "$c" ] || c="$(python3.12 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")/consumer_impact.py"
+  if cut -f1 "$WORK/triggers.tsv" | grep -qx 'CONSUMER_CONTRACT'; then
+    python3.12 "$c" "$EVID/consumer-impact.json" --head "$HEAD" --wt "$WT" --changed "$WORK/changed.txt" --required
+  else
+    python3.12 "$c" "$EVID/consumer-impact.json" --head "$HEAD" --wt "$WT" --changed "$WORK/changed.txt"
+  fi
+}
+# quotepath=false: git otherwise writes "t\303\255nh.py" for a non-ASCII name, which matches no cited path and hides the extension from check_runs.py
+git -C "$WT" -c core.quotepath=false diff --name-only "$BASE" "$HEAD" > "$WORK/changed.txt" || exit 2
+gate 02 impact-map map_check
 gate 03 runs python3.12 "$T/check_runs.py" --head "$HEAD" --changed "$WORK/changed.txt" "$EVID"/runs*.txt
 outside_check() {
-  python3.12 "$T/check_draft.py" "$DRAFT" --step 04 --triggers "$WORK/triggers.tsv" --expected "$WORK/expected.tsv" --wt "$WT" --labels "$LABELS" --rv "$RV" --evid-root "$(dirname "$(dirname "$EVID")")"
+  python3.12 "$T/check_draft.py" "$DRAFT" --step 04 --triggers "$WORK/triggers.tsv" --expected "$WORK/expected.tsv" --wt "$WT" --labels "$LABELS" --rv "$RV" --evid-root "$(dirname "$(dirname "$EVID")")" --pr "$N" --changed "$WORK/changed.txt"
 }
 [ -n "${DRAFT_CHECK:-}" ] || gate 04 outside outside_check
 draft_check() {
   if [ -n "${DRAFT_CHECK:-}" ]; then python3.12 "$T/$DRAFT_CHECK" "$DRAFT" --wt "$WT" --head "$HEAD"; return; fi
-  python3.12 "$T/check_draft.py" "$DRAFT" --triggers "$WORK/triggers.tsv" --expected "$WORK/expected.tsv" --wt "$WT" --labels "$LABELS" --rv "$RV" --evid-root "$(dirname "$(dirname "$EVID")")" --pr "$N"
+  python3.12 "$T/check_draft.py" "$DRAFT" --triggers "$WORK/triggers.tsv" --expected "$WORK/expected.tsv" --wt "$WT" --labels "$LABELS" --rv "$RV" --evid-root "$(dirname "$(dirname "$EVID")")" --pr "$N" --changed "$WORK/changed.txt"
 }
 gate 05 draft draft_check
 pin_ok() {

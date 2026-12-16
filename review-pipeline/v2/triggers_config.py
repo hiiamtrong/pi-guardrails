@@ -35,6 +35,7 @@ DEFAULTS = {
     'descRollout': r'(?i)(createIndex|create_index|manually|by hand|pre-deploy|post-deploy|before deploy|after deploy|run (it )?once|one-off)',
     'flag': r'(?i)(feature[_ -]?(flag|toggle)s?|kill[_ -]?switch|growthbook|launchdarkly|unleash|migration_state|rollout[_ -]?percent)',
     'cross': None,
+    'contract': r'(?i)(pagination|\blink_pages\b|\bnext[_ -]?(?:page|cursor)\b|\b(?:request|response)[_ -]?(?:schema|header|format)\b)',
     'crossFile': None,
     'crossDirs': None,
     'flagPaths': None,
@@ -43,7 +44,7 @@ DEFAULTS = {
     'sourceExt': SOURCE_EXT,
     'configExt': CONFIG_EXT,
 }
-REGEX_KEYS = ('delete', 'rolloutPath', 'rolloutLine', 'descRollout', 'flag', 'cross', 'crossFile', 'crossDirs', 'flagPaths', 'sentry')
+REGEX_KEYS = ('delete', 'rolloutPath', 'rolloutLine', 'descRollout', 'flag', 'cross', 'contract', 'crossFile', 'crossDirs', 'flagPaths', 'sentry')
 LIST_KEYS = ('sourceExt', 'configExt')
 TEST_PATH = re.compile(r'(^|/)(tests?|__tests__|spec)/|(_test|\.test|\.spec)\.\w+$|(^|/)test_[^/]*$')
 

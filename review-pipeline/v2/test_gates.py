@@ -378,7 +378,7 @@ elif 'issues/9' in a[1]:
     print('type/feature')
 """
 
-    def run_gate(self, base, body, parent_ref, work=None, edit=None, default_wt=False, status=False):
+    def run_gate(self, base, body, parent_ref, work=None, edit=None, default_wt=False, status=False, extra_env=None, script_dir=None):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             repo = tmp / 'repo'
@@ -401,16 +401,17 @@ elif 'issues/9' in a[1]:
             (bin_dir / 'gh').chmod(0o755)
             handbook = tmp / 'handbook.md'
             handbook.write_text('x')
-            env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r',
+            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin', 'RV': str(repo),
+                   'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r',
                    'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': base, 'FAKE_BODY': body, 'FAKE_PARENT_REF': parent_ref,
-                   **({'WORK': str(work)} if work else {})}
+                   **({'WORK': str(work)} if work else {}), **(extra_env or {})}
             if status:
-                env['GATES'] = '00'
+                env.setdefault('GATES', '00')
                 (repo / 'reports/reviews').mkdir(parents=True, exist_ok=True)
                 (repo / 'reports/reviews/9.md').write_text('draft\n')
             script = 'pipeline_status.sh' if status else 'gate_intake.sh'
             args = [] if default_wt or status else [str(repo)]
-            done = subprocess.run(['/bin/bash', str(HERE / script), '9', *args], capture_output=True, text=True, env=env)
+            done = subprocess.run(['/bin/bash', str((script_dir or HERE) / script), '9', *args], capture_output=True, text=True, env=env)
         return done.returncode, done.stdout
 
     def test_the_worktree_defaults_to_the_review_checkouts_worktrees_dir(self):
@@ -421,6 +422,50 @@ elif 'issues/9' in a[1]:
         code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True, status=True)
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r'00 +intake +PASS')
+
+    def map_edit(self, repo):
+        head = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
+        directory = repo / 'reports' / 'reviews' / 'evidence' / '9'
+        directory.mkdir(parents=True)
+        (directory / 'impact-map.txt').write_text(f'# Impact map {head[:10]}..{head[:10]}\n## one\n')
+
+    def test_gate_02_without_trigger_survives_empty_required_on_macos_bash(self):
+        code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True, status=True,
+                                  edit=self.map_edit, extra_env={'GATES': '02', 'IMPACT_SECTIONS': '1'})
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r'02 +impact-map +PASS')
+
+    def test_gate_02_in_a_tools_folder_built_before_consumer_impact_existed_still_runs_the_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = pathlib.Path(tmp)
+            for item in HERE.iterdir():
+                if item.is_file() and item.name not in ('consumer_impact.py', 'consumer-impact.md'):
+                    (overlay / item.name).symlink_to(item)
+            code, out = self.run_gate('develop', 'Fix Link pagination', '', default_wt=True, status=True, edit=self.map_edit,
+                                      extra_env={'GATES': '02', 'IMPACT_SECTIONS': '1'}, script_dir=overlay)
+        self.assertEqual(code, 1, out)
+        self.assertIn('CONSUMER: FAIL', out)
+        self.assertNotRegex(out, r'02 +impact-map +ABORT')
+
+    def manifest_edit(self, repo):
+        self.map_edit(repo)
+        head = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'], capture_output=True, text=True, check=True).stdout.strip()
+        reason = 'The contract is unchanged, nothing about it moves; see a.py:1 for the only code here'
+        (repo / 'reports' / 'reviews' / 'evidence' / '9' / 'consumer-impact.json').write_text(json.dumps(
+            {'producer_head': head, 'discovery': 'read the description and the diff for contract terms', 'not_applicable': reason}))
+
+    def test_gate_02_not_applicable_must_cite_a_file_the_pr_changes(self):
+        code, out = self.run_gate('develop', 'Fix Link pagination', '', default_wt=True, status=True,
+                                  edit=self.manifest_edit, extra_env={'GATES': '02', 'IMPACT_SECTIONS': '1'})
+        self.assertEqual(code, 1, out)
+        self.assertIn('file the PR changes', out)
+
+    def test_gate_02_description_contract_trigger_requires_manifest(self):
+        code, out = self.run_gate('develop', 'Fix Link pagination', '', default_wt=True, status=True,
+                                  edit=self.map_edit, extra_env={'GATES': '02', 'IMPACT_SECTIONS': '1'})
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r'02 +impact-map +FAIL')
+        self.assertIn('CONSUMER: FAIL', out)
 
     def test_the_head_it_saw_is_recorded_for_the_later_steps(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1235,6 +1280,46 @@ class PostGuardPayload(unittest.TestCase):
         without = '\n'.join(line for line in self.TEMPLATE.split('\n') if not line.startswith('LOCAL='))
         done = self.guard({'9.review.json': self.review(body='Run log in evidence/9/runs.txt.')}, template=without)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, 'passed'))
+
+
+class NonAsciiChangedFile(unittest.TestCase):
+    def test_a_cited_file_with_an_accent_counts_as_one_the_pr_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = pathlib.Path(tmp)
+            repo = tmp / 'repo'
+            repo.mkdir()
+            git = lambda *args: subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args],
+                                               capture_output=True, text=True, check=True).stdout.strip()
+            git('init', '-q')
+            (repo / 'a.py').write_text('x = 1\n')
+            git('add', '-A')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD')
+            (repo / 'tính.py').write_text('x = 1\n')
+            git('add', '-A')
+            git('commit', '-qm', 'head')
+            head = git('rev-parse', 'HEAD')
+            git('update-ref', 'refs/remotes/origin/develop', base)
+            git('worktree', 'add', '-q', '--detach', str(repo / '.worktrees' / 'wt-9'), head)
+            evidence = repo / 'reports' / 'reviews' / 'evidence' / '9'
+            evidence.mkdir(parents=True)
+            (evidence / 'impact-map.txt').write_text(f'# Impact map {base[:10]}..{head[:10]}\n## one\n')
+            reason = 'The contract is unchanged, nothing about it moves; see tính.py:1 for the only new code'
+            (evidence / 'consumer-impact.json').write_text(json.dumps(
+                {'producer_head': head, 'discovery': 'read the description and the diff for contract terms', 'not_applicable': reason},
+                ensure_ascii=False), encoding='utf-8')
+            bin_dir = tmp / 'bin'
+            bin_dir.mkdir()
+            (bin_dir / 'gh').write_text(StackedBase.FAKE_GH)
+            (bin_dir / 'gh').chmod(0o755)
+            handbook = tmp / 'handbook.md'
+            handbook.write_text('x')
+            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook),
+                   'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': 'develop', 'FAKE_BODY': 'Fix Link pagination',
+                   'FAKE_PARENT_REF': '', 'GATES': '02', 'IMPACT_SECTIONS': '1'}
+            done = subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertRegex(done.stdout, r'02 +impact-map +PASS')
 
 
 if __name__ == '__main__':

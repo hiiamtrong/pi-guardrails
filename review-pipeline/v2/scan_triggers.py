@@ -4,7 +4,7 @@ Usage: python3.12 scan_triggers.py <worktree> <base> <head> [description.txt]   
 Mô tả chỉ được thêm trigger, không bớt: bước index chạy tay của #18729 chỉ nằm trong Rollout Plan.
 TSV: trigger, path:line, hàm bao quanh, code. Không có gì thì in NONE.
 Từ khoá của từng trigger nằm trong triggers_config.py; một repo đổi chúng bằng khoá `triggers` của pipeline.json.
-Trigger: DATA_DELETE, ROLLOUT_MANUAL, CROSS_SERVICE (dòng đổi), CROSS_FILE (cả file), FLAG_SLACK, CONFIG_UNREAD, VALUE_ORIGIN (chỉ Python), SENTRY_REVIEW (opt-in).
+Trigger: DATA_DELETE, ROLLOUT_MANUAL, CROSS_SERVICE (dòng đổi), CROSS_FILE (cả file), CONSUMER_CONTRACT, FLAG_SLACK, CONFIG_UNREAD, VALUE_ORIGIN (chỉ Python), SENTRY_REVIEW (opt-in).
 """
 import ast
 import os
@@ -67,6 +67,12 @@ def scan_hunk(wt, head, path, hunk, cache, out):
     # Heuristic: sensitive data elsewhere in the file can reach a newly changed error path too.
     # It cannot follow values across files; upgrade to data-flow analysis when available.
     removed = '\n'.join(t for k, _, t in hunk if k == '-')
+    # Changed code near a contract term can change the response without changing the term itself.
+    if (any(k != ' ' and t.strip() for k, _, t in hunk)
+            and V.contract and V.contract.search('\n'.join(t for _, _, t in hunk))
+            and path not in cache.setdefault('contract-seen', set())):
+        cache['contract-seen'].add(path)
+        out.append(('CONSUMER_CONTRACT', f'{path}:1', '-', '(contract heuristic, inspect consumers)'))
     if V.sentry and path not in cache.setdefault('sentry-seen', set()) and V.sentry.search('\n'.join(src) + '\n' + removed):
         changed = next(((k, n) for k, n, t in hunk if k != ' ' and t.strip()), None)
         if changed:
@@ -224,6 +230,8 @@ def main(wt, base, head, desc=None):
         if source and V.crossDirs and V.crossDirs.match(p):
             out.append(('CROSS_SERVICE', f'{p}:1', '-', '(a cross-service client)'))
     for n, line in enumerate(open(desc).read().splitlines() if desc else [], 1):
+        if V.contract and V.contract.search(line):
+            out.append(('CONSUMER_CONTRACT', f'description:{n}', '-', line.strip()[:120]))
         if V.descRollout.search(line):
             out.append(('ROLLOUT_MANUAL', f'description:{n}', '-', line.strip()[:120]))
     config_unread(wt, base, head, out)

@@ -198,6 +198,10 @@ def cmd_start(a):
     roots = rule_roots()
     guide = next((p for root in roots for p in sorted((root / 'steps').glob(f'{a.step}-*.md')) if not p.name.endswith('.rules.md')), None)
     print(guide.read_text() if guide else f'(không có file hướng dẫn cho bước {a.step})')
+    if a.step in ('02', '03', '04', '05'):
+        # HERE is the tools folder, which a review started before this file existed does not have it in: read it from the engine the scripts link to.
+        guide = next(p for p in (HERE / 'consumer-impact.md', pathlib.Path(os.path.realpath(__file__)).with_name('consumer-impact.md')) if p.is_file())
+        print('\n' + guide.read_text())
     print('\nThư mục rule, ưu tiên từ trên xuống (file nào có ở cả hai thì lấy bản trên): ' + ', '.join(str(r) for r in roots))
 
 

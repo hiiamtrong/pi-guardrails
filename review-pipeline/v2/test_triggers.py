@@ -18,7 +18,7 @@ def git(wt, *args):
     subprocess.run(['git', '-C', str(wt), '-c', 'user.name=t', '-c', 'user.email=t@t', *args], check=True, capture_output=True)
 
 
-def scan(before, after, path='app/x.py', triggers=None, extra=None):
+def scan(before, after, path='app/x.py', triggers=None, extra=None, description=None):
     """Rows of triggers.tsv for a one-file change, with the repo's vocabulary in `triggers`."""
     with tempfile.TemporaryDirectory() as tmp:
         wt = pathlib.Path(tmp)
@@ -39,7 +39,12 @@ def scan(before, after, path='app/x.py', triggers=None, extra=None):
         env = {k: v for k, v in os.environ.items() if k != 'TRIGGERS'}
         if triggers is not None:
             env['TRIGGERS'] = json.dumps(triggers)
-        r = subprocess.run([sys.executable, str(HERE / 'scan_triggers.py'), str(wt), 'HEAD~1', 'HEAD'], capture_output=True, text=True, env=env)
+        args = [sys.executable, str(HERE / 'scan_triggers.py'), str(wt), 'HEAD~1', 'HEAD']
+        if description is not None:
+            desc = wt / 'description.txt'
+            desc.write_text(description)
+            args.append(str(desc))
+        r = subprocess.run(args, capture_output=True, text=True, env=env)
         return r, [line.split('\t') for line in r.stdout.splitlines()]
 
 
@@ -109,6 +114,28 @@ class RepoVocabulary(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn(text, r.stderr)
             self.assertEqual(r.stdout, '')
+
+
+class ConsumerContractTrigger(unittest.TestCase):
+    def test_changed_format_near_pagination_link_triggers(self):
+        before = "def feed():\n    params = {'limit': limit}\n    link_pages[rel] = url_for('.feed', **params)\n"
+        after = before.replace("'limit': limit", "'limit': limit, 'format': format")
+        r, rows = scan(before, after)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('CONSUMER_CONTRACT', kinds(rows))
+
+    def test_unrelated_code_does_not_trigger(self):
+        _, rows = scan('x = 1\n', 'x = 2\n')
+        self.assertNotIn('CONSUMER_CONTRACT', kinds(rows))
+
+    def test_project_can_override_contract_vocabulary(self):
+        _, rows = scan('def feed():\n    return 1\n', "def feed():\n    return {'next_offset': None}\n",
+                       triggers={'contract': r'next_offset'})
+        self.assertIn('CONSUMER_CONTRACT', kinds(rows))
+
+    def test_description_contract_terms_trigger_without_a_diff_term(self):
+        _, rows = scan('x = 1\n', 'x = 2\n', description='Fix Link pagination')
+        self.assertIn('CONSUMER_CONTRACT', kinds(rows))
 
 
 class SentryTrigger(unittest.TestCase):

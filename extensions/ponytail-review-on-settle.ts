@@ -176,6 +176,9 @@ function nextRound(db: DatabaseSync, repo: string): number {
 export function parseFindingsBlock(text: string): FindingItem[] | undefined {
 	const match = FINDINGS_FENCE.exec(text);
 	if (!match) return undefined;
+	// The instruction puts the block last. Prose after it means this message is
+	// narrating the format, not reporting the verdict, so it must not match.
+	if (text.slice(match.index + match[0].length).trim() !== "") return undefined;
 	let data: unknown;
 	try {
 		data = JSON.parse(match[1]);

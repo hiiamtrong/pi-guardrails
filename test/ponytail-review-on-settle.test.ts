@@ -644,3 +644,33 @@ test("edits stay queued when the findings database cannot be opened", async () =
 	await handlers.agent_settled({ aborted: false });
 	assert.equal(sent.length, 1);
 });
+
+test("a findings block followed by prose does not consume a queue entry", async () => {
+	const { handlers } = setup(0.1);
+	const ctx = editCtx();
+	handlers.tool_call({
+		toolName: "edit",
+		input: { path: "src/foo.ts", edits: [{ oldText: "a", newText: "class B {}" }] },
+	}, ctx);
+	await handlers.agent_settled({ aborted: false });
+
+	await handlers.message_end({
+		message: {
+			role: "assistant",
+			content: [{ type: "text", text: 'Block:\n```findings\n{"findings":[]}\n```\nNow verifying.' }],
+		},
+	}, ctx);
+
+	await handlers.message_end(findingsReply(
+		'{"findings":[{"severity":"Must fix","title":"real","status":"open"}]}',
+	), ctx);
+
+	const db = openFindingsDb();
+	try {
+		const rows = db.prepare("SELECT title, opened_round FROM findings").all()
+			.map((row: Record<string, unknown>) => ({ ...row }));
+		assert.deepEqual(rows, [{ title: "real", opened_round: 1 }]);
+	} finally {
+		db.close();
+	}
+});

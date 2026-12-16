@@ -292,6 +292,12 @@ Copy `config/auto-router.example.json` to `~/.pi/agent/auto-router.json` to choo
 
 On Pi 1.8, `codex-reasoning-recovery` retries a rejected encrypted-reasoning replay up to three times per run on `openai-codex`, including through a virtual router. It leaves the stored transcript intact and excludes the rejected reasoning item and the tool calls after it, including their provider item IDs, from subsequent requests to that model. The exclusion is saved in the session, so it survives a reload. A new session starts clean. Tool calls, their results, and newly generated reasoning remain available. An error that does not name the rejected item is not retried. If the retry also fails, Pi surfaces the error.
 
+## Codex tool-call recovery
+
+`codex-tool-recovery` handles Codex's `No tool call found for function call output` error without changing the original transcript. For a rejected Claude `toolu_` call with one matching result, it retries with a replacement call ID in both items. If the request contains only the result, it leaves the result intact and surfaces the error without retrying: omitting it could cause the model to repeat an action. Repairs are saved per model and branch in the session and survive reload. It makes at most three attempts per run and does not retry native Codex calls or ambiguous pairs. This is a recovery for the error, not proof of why the provider rejected a particular request.
+
+A cybersecurity safety flag is a separate provider decision. The extension does not retry, remove content or switch providers to evade it. For authorized work, see [OpenAI's cybersecurity checks](https://developers.openai.com/api/docs/guides/safety-checks/cybersecurity).
+
 ## PR review archive
 
 `pr-review-archive` requires authenticated `gh` and the `sqlite3` CLI. Data is stored with user-only permissions at `~/.pi/agent/pi-guardrails/pr-review-archive.sqlite`.

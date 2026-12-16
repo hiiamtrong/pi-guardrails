@@ -60,7 +60,7 @@ export function agentRoot(env: Record<string, string | undefined> = process.env)
   return resolve(env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent"));
 }
 
-function realpathOrResolve(path: string): string {
+export function realpathOrResolve(path: string): string {
   try { return realpathSync.native(path); } catch { return resolve(path); }
 }
 

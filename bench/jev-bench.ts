@@ -133,7 +133,8 @@ async function benchPonytail() {
   const cases = load("ponytail.json");
   const handlers: Record<string, Handler> = {};
   let sent = 0;
-  ponytailReview({ on: (event: string, h: Handler) => (handlers[event] = h), sendUserMessage: () => sent++ } as never);
+  process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "ponytail-bench-"));
+  ponytailReview({ on: (event: string, h: Handler) => (handlers[event] = h), sendUserMessage: () => sent++, registerCommand: () => {} } as never);
 
   const from = calls.length;
   const rows: any[] = [];

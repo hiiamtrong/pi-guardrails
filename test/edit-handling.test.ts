@@ -86,6 +86,7 @@ test("ponytail tracks an edit whose edits arrive as a JSON string", async () => 
     ponytail({
         on: (name: string, handler: (event?: unknown) => unknown) => (handlers[name] = handler),
         sendUserMessage: (text: string) => sent.push(text),
+        registerCommand: () => {},
     });
     handlers.tool_call({ toolName: "edit", input: { path: "src/a.ts", edits: JSON.stringify([{ oldText: "if (a) go();", newText: "if (a || b) go();" }]) } });
     await handlers.agent_settled({ aborted: false });
@@ -105,6 +106,7 @@ function ponytailWith(trivial: number) {
     ponytail({
         on: (name: string, handler: (event?: unknown) => unknown) => (handlers[name] = handler),
         sendUserMessage: (text: string) => run.sent.push(text),
+        registerCommand: () => {},
     });
     return { run, handlers };
 }

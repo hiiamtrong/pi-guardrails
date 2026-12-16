@@ -108,7 +108,15 @@ async function benchComments() {
     const result = await handler({ toolName: k.edit ? "edit" : "write", input }, { cwd, hasUI: false });
     const ms = performance.now() - started;
     const asked = jevCalls > before;
-    const got = !asked ? "NO_REVIEW" : jevErrors > errorsBefore ? "ERROR" : result === undefined ? "APPROVE" : /Jev:/.test(result.reason) ? "REJECT" : "DEFER";
+    let got: string;
+    if (asked) {
+      if (jevErrors > errorsBefore) got = "ERROR";
+      else if (result === undefined) got = "APPROVE";
+      else if (/Jev:/.test(result.reason)) got = "REJECT";
+      else got = "DEFER";
+    } else {
+      got = "NO_REVIEW";
+    }
     rows.push({ ...k, got, ms });
   }
   const clear = rows.filter((r) => r.tier === "clear");
@@ -179,7 +187,10 @@ pony.push({ id: "new-file-with-logic", expect: "review", tier: "clear", edits: [
 async function benchPonytail() {
   const handlers: Record<string, Handler> = {};
   let sent = 0;
-  ponytailReview({ on: (name: string, h: Handler) => (handlers[name] = h), sendUserMessage: () => sent++ } as never);
+  const agentDir = mkdtempSync(join(tmpdir(), "ponytail-bench-"));
+  temps.push(agentDir);
+  process.env.PI_CODING_AGENT_DIR = agentDir;
+  ponytailReview({ on: (name: string, h: Handler) => (handlers[name] = h), sendUserMessage: () => sent++, registerCommand: () => {} } as never);
   const rows = [];
   for (const k of pony) {
     for (const edit of k.edits)

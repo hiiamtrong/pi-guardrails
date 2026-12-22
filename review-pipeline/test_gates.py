@@ -163,6 +163,71 @@ exit 0
         self.assertEqual(len(rows), 1, rows)
         self.assertIn('--exit 2 --pr 7 ', rows[0])
 
+    def test_void_is_recorded_when_the_wrapper_is_called_from_inside_the_tools_folder(self):
+        self.write_fake('exit 127\n')
+        tools = self.fake.parent
+        (tools / 'run_tests_rc.sh').symlink_to(HERE / 'run_tests_rc.sh')
+        calls = self.rv / 'calls'
+        (tools / 'rv').write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+        (tools / 'rv').chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != 'RV_BIN'}
+        env.update(RV=str(self.rv), HANDBOOK=str(self.handbook))
+        result = subprocess.run(['bash', 'run_tests_rc.sh', '20152'], cwd=tools, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn('pytest_rc=VOID', calls.read_text())
+
+
+class PrTestsLocal(unittest.TestCase):
+    """run_pr_tests.sh on the local compose stack, against a fake docker."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        tools = self.root / 'reports' / 'reviews' / 'tools'
+        tools.mkdir(parents=True)
+        (tools / 'run_pr_tests.sh').symlink_to(HERE / 'run_pr_tests.sh')
+        (self.root / 'compose.yaml').write_text('services: {}\n')
+        self.wt = self.root / 'wt'
+        self.wt.mkdir()
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_local(self, docker_cases, **extra_env):
+        docker = self.bin / 'docker'
+        docker.write_text(f'#!/bin/sh\ncase "$*" in\n{docker_cases}\nesac\n')
+        docker.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ('K3S_SSH', 'RV')}
+        env.update(PATH=f'{self.bin}:{os.environ["PATH"]}', REVIEW_ENV='local', RV_BIN='true', **extra_env)
+        return subprocess.run(['bash', str(self.root / 'reports/reviews/tools/run_pr_tests.sh'), str(self.wt)], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_a_stop_sent_while_compose_is_busy_never_starts_the_tests(self):
+        # A child spawned and killed at once leaves no other trace, so record the spawn itself.
+        started = self.root / 'spawned'
+        spy = self.root / 'spy.cjs'
+        spy.write_text(f'''const cp = require("node:child_process");
+const real = cp.spawn;
+cp.spawn = (...args) => {{ require("node:fs").writeFileSync({json.dumps(str(started))}, ""); return real(...args); }};
+require("node:module").syncBuiltinESMExports();
+''')
+        result = self.run_local("""  *"config --format json"*) kill -TERM $PPID; echo '{}' ;;""", NODE_OPTIONS=f'--require {spy}')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(started.exists())
+        self.assertFalse((self.root / 'reports/reviews/.tests.lock').is_symlink())
+
+    def test_output_is_filtered_by_newline_lines_only(self):
+        result = self.run_local("""  *" run "*) printf 'assert x\\rWarning\\n1 passed\\n' ;;""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '1 passed\n')
+
+    def test_a_limit_that_is_not_a_number_stops_before_docker_is_touched(self):
+        for name in ('TESTS_LOCK_WAIT', 'TESTS_RUN_TIMEOUT'):
+            with self.subTest(name=name):
+                result = self.run_local('  *) touch touched ;;', **{name: 'abc'})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('phải là số', result.stderr)
+
 
 class PrTestsK3sGuard(unittest.TestCase):
     """run_pr_tests.sh must not let an unconfirmed k3s run exit 0 and read as a pass."""

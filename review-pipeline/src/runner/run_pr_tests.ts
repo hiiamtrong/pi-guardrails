@@ -4,7 +4,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { lines, mainAsync, record, statusOf } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
@@ -104,6 +103,9 @@ export async function main([launcher, target = "", ...pytest]: string[]): Promis
   for (const signal of SIGNALS) process.on(signal, stop);
   try {
     const limit = Number(env.TESTS_LOCK_WAIT || 1800);
+    const runLimit = Number(env.TESTS_RUN_TIMEOUT || 1500);
+    // NaN would fire the run limit at once and never end the wait for the lock.
+    if (!Number.isFinite(limit) || !Number.isFinite(runLimit)) return die(2, "ABORT: TESTS_LOCK_WAIT và TESTS_RUN_TIMEOUT phải là số giây");
     for (let waited = 0, blind = 0; ; ) {
       try {
         symlinkSync(String(process.pid), lock);
@@ -154,18 +156,28 @@ export async function main([launcher, target = "", ...pytest]: string[]): Promis
       "-e", "REDIS_URL=redis://redis:6379/15", "-e", "SWAG_RUNNING_IN_TESTS=1", "-e", "PYTHONOPTIMIZE=0", "-e", "HOME=/tmp", "-e", "PROBE_LABEL",
       "--entrypoint", "", "api", "sh", "-c", inside,
     ]);
+    // spawnSync holds back signal handlers: a stop sent while compose was busy must land before the PR's tests start.
+    await delay(0);
     let timedOut = false;
     const watch = setTimeout(() => {
       timedOut = true;
       removeContainer();
-    }, Number(env.TESTS_RUN_TIMEOUT || 1500) * 1000);
+    }, runLimit * 1000);
     const result: string[] = [];
     // sh points stderr at the same pipe as stdout, which keeps the two in the order they were written.
     child = spawn("sh", ["-c", 'exec "$@" 2>&1', "sh", "docker", ...args], { stdio: ["inherit", "pipe", "inherit"] });
-    createInterface({ input: child.stdout! }).on("line", (line) => {
+    const keep = (line: string) => {
       if (shown(line) && result.push(line) > 25) result.shift();
+    };
+    // Split on \n only, as grep does: readline would also cut a progress line at its \r.
+    let partial = "";
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
+      const parts = (partial + chunk).split("\n");
+      partial = parts.pop()!;
+      parts.forEach(keep);
     });
     await new Promise((done) => child!.on("close", done));
+    if (partial) keep(partial);
     clearTimeout(watch);
     for (const line of result) console.log(line);
     if (timedOut) return die(124, `ABORT: test chạy quá ${env.TESTS_RUN_TIMEOUT || 1500}s (không tính thời gian đợi khoá), đã dừng container ${container}`);

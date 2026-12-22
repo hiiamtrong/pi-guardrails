@@ -5,13 +5,13 @@
 // Exit: pytest's rc; 3 if no rc line came back (the run is void, do not read it).
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { resolve } from "node:path";
 import { mainAsync, need, record, statusOf, Stop } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
 
 export async function main([tools, ...args]: string[]): Promise<number> {
   const rv = need("RV");
-  const rvBin = process.env.RV_BIN || join(tools, "rv");
+  const rvBin = process.env.RV_BIN || resolve(tools, "rv"); // a bare "rv" would be looked up on PATH
   const handbook = process.env.HANDBOOK;
   if (!handbook || !statSync(handbook, { throwIfNoEntry: false })?.isFile()) throw new Stop("ABORT: set RV, HANDBOOK and REVIEWER (the /review-pr extension does)", 2);
   process.env.DOCKER_HOST ||= `unix://${process.env.HOME}/.kiri/run/docker.sock`;

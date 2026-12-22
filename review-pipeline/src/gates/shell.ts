@@ -15,7 +15,7 @@ export function main(body: (args: string[]) => number) {
     process.exitCode = body(process.argv.slice(2));
   } catch (error) {
     // A crash is "the gate could not run" (2), never a verdict: 1 means FAIL, or unseen comments.
-    console.error(error instanceof Stop ? error.message : error);
+    if (!(error instanceof Stop) || error.message) console.error(error instanceof Stop ? error.message : error);
     process.exitCode = error instanceof Stop ? error.code : 2;
   }
 }
@@ -65,7 +65,14 @@ export async function mainAsync(body: (args: string[]) => Promise<number>, crash
   try {
     process.exitCode = await body(process.argv.slice(2));
   } catch (error) {
-    console.error(error instanceof Stop ? error.message : error);
+    if (!(error instanceof Stop) || error.message) console.error(error instanceof Stop ? error.message : error);
     process.exitCode = error instanceof Stop ? error.code : crash;
   }
 }
+
+// One word for a remote shell, the way bash's printf %q writes it. A newline cannot be backslash-escaped, so it is single-quoted.
+export const quote = (arg: string) => {
+  if (arg === "") return "''";
+  if (arg.includes("\n")) return `'${arg.replaceAll("'", "'\\''")}'`;
+  return arg.replace(/[^A-Za-z0-9_\-./:=,@%+]/gu, "\\$&");
+};

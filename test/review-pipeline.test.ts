@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { schemaHash } from "../review-pipeline/src/runner/rv_k3s.ts";
 
 process.env.SWAG_REVIEW_PYTHON = "python3";
 
@@ -1658,8 +1659,10 @@ case "$cmd" in
   *"get pod"*)
     n=$(( $(cat "$NODE_DIR/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$NODE_DIR/n"
     line=$(sed -n "\${n}p" "$NODE_DIR/states"); [ -n "$line" ] || line=$(tail -1 "$NODE_DIR/states"); echo "$line" ;;
-  *"create -f -"*) cat > "$NODE_DIR/pod.yaml" ;;
-  *"tar -x"*) cat > "$NODE_DIR/shipped.tar" ;;
+  *"create -f -"*) cat > "$NODE_DIR/pod.yaml"; [ -z "$FAKE_STOP_ON_CREATE" ] || kill -TERM $PPID ;;
+  *"tar -x"*) cat > "$NODE_DIR/shipped.tar"
+    # ssh here is a child of the copy pipeline's sh, whose parent is the driver
+    [ -z "$FAKE_STOP_ON_COPY" ] || { echo $$ > "$NODE_DIR/copy.pid"; kill -TERM $(ps -o ppid= -p $PPID); exec sleep 30; } ;;
   *"bash -s"*) cat > "$NODE_DIR/sweep.sh" ;;
   *"logs"*) echo "mongod: illegal instruction" ;;
   *"sh -s"*)
@@ -1708,6 +1711,52 @@ const linkExists = (path: string) => { try { lstatSync(path); return true; } cat
 
 const READY = "Running True W: T:";
 const PENDING = "Pending False W:ContainerCreating T:";
+
+// Records every async spawn of the driver: a child that is spawned and killed at once leaves no other trace.
+const SPAWN_SPY = `const cp = require("node:child_process");
+const real = cp.spawn;
+cp.spawn = (...args) => { require("node:fs").appendFileSync(process.env.SPAWN_LOG, JSON.stringify(args.slice(0, 2)) + "\\n"); return real(...args); };
+require("node:module").syncBuiltinESMExports();
+`;
+
+test("rv_k3s.sh does not ship the tree when a stop arrived while the pod was being created", async () => {
+  const node = k3sNode([READY]);
+  const spy = join(node.dir, "spy.cjs");
+  const log = join(node.dir, "spawned.txt");
+  writeFileSync(spy, SPAWN_SPY);
+  const result = await node.run({ FAKE_STOP_ON_CREATE: "1", NODE_OPTIONS: `--require ${spy}`, SPAWN_LOG: log });
+  assert.equal(result.code, 125, result.stderr);
+  assert.equal(existsSync(log), false, "nothing is started after the stop");
+  assert.match(node.calls(), new RegExp(`delete pod ${KEEP}`));
+});
+
+test("rv_k3s.sh stops the whole copy pipeline when it is told to stop mid copy", async () => {
+  const node = k3sNode([READY]);
+  const started = Date.now();
+  const result = await node.run({ FAKE_STOP_ON_COPY: "1" });
+  assert.equal(result.code, 125, result.stderr);
+  // an orphan would hold the driver's stdout, and so this promise, for the 30 s it sleeps
+  assert.ok(Date.now() - started < 20_000, "the caller is not left waiting on the copy");
+  const pid = Number(readFileSync(join(node.dir, "copy.pid"), "utf8"));
+  assert.throws(() => process.kill(pid, 0), "no orphan keeps copying into the deleted pod");
+});
+
+test("rv_k3s.sh aborts on a time limit that is not a number", async () => {
+  const node = k3sNode([READY]);
+  const result = await node.run({ RV_RUN_TIMEOUT: "abc" });
+  assert.equal(result.code, 125);
+  assert.match(result.stderr, /RV_RUN_TIMEOUT phải là số/);
+  assert.equal(node.calls(), "");
+});
+
+test("the schema hash does not follow a link the PR commits", () => {
+  const wt = mkdtempSync(join(tmpdir(), "schema-"));
+  mkdirSync(join(wt, "tests"));
+  writeFileSync(join(wt, "real.py"), "x\n");
+  symlinkSync("../real.py", join(wt, "tests", "services.py"));
+  symlinkSync("/", join(wt, "alembic"));
+  assert.equal(schemaHash(wt, ["tests/services.py", "alembic"]), NO_SCHEMA);
+});
 
 test("rv_k3s.sh builds the PR's kept pod on the first run, wipes the image's tree before the worktree lands, sets up, runs, and leaves the pod for the next run", async () => {
   const node = k3sNode([PENDING, READY]);

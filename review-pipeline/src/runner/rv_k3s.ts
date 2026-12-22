@@ -1,29 +1,26 @@
 // rv_k3s.ts <k3s-dir> run <profile> <PR> <worktree> <command>. The contract is described in k3s/rv_k3s.sh.
-import { spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncOptions } from "node:child_process";
+import { spawn, spawnSync, type SpawnOptions, type SpawnSyncOptions } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
-import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import { byBytes, lines, mainAsync, record, statusOf, Stop } from "../gates/shell.ts";
+import { byBytes, mainAsync, quote, record, statusOf, Stop } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const LEDGER = [123, 124, 125];
 const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex").slice(0, 12);
-// ssh joins its arguments into one string for the node's shell, so each one is escaped for it, the way bash's printf %q does.
-const quote = (arg: string) => (arg === "" ? "''" : arg.replace(/[^A-Za-z0-9_\-./:=,@%+]/g, "\\$&"));
 const isFile = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
 const isDirectory = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 
 // The hash of the files under RV_SCHEMA_DIRS, in path order: a kept pod is reused only for the same migrations.
 export function schemaHash(wt: string, entries: string[]): string {
   const files: string[] = [];
+  // lstat, as `find` does: a link the PR commits at a listed path, or under a listed folder, is not read through.
   const walk = (path: string) => {
-    if (isDirectory(`${wt}/${path}`)) for (const entry of readdirSync(`${wt}/${path}`, { withFileTypes: true })) {
-      if (entry.isDirectory()) walk(`${path}/${entry.name}`);
-      else if (entry.isFile()) files.push(`${path}/${entry.name}`);
-    }
-    else if (isFile(`${wt}/${path}`)) files.push(path);
+    const stat = lstatSync(`${wt}/${path}`, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) for (const name of readdirSync(`${wt}/${path}`)) walk(`${path}/${name}`);
+    else if (stat?.isFile()) files.push(path);
   };
   entries.forEach(walk);
   return sha(Buffer.concat(files.sort(byBytes).map((path) => readFileSync(`${wt}/${path}`))));
@@ -37,14 +34,14 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     if (LEDGER.includes(code)) record(rvBin, process.env.RV ?? "", ["--component", "k3s", "--exit", String(code), "--pr", pr, "--message", `rv_k3s exit ${code}`]);
   };
   // run() sets these as it goes, so that a signal or a crash cleans up exactly what exists by then.
-  const state: { child?: ChildProcess; cleanup?: (code: number) => void } = {};
+  const state: { kill?: () => void; cleanup?: (code: number) => void } = {};
   const finish = (code: number) => {
     ledger(code);
     state.cleanup?.(code);
     state.cleanup = undefined;
   };
   const stop = () => {
-    state.child?.kill();
+    state.kill?.();
     finish(125);
     process.exit(125);
   };
@@ -79,7 +76,12 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     const env: Record<string, string> = Object.fromEntries(conf.stdout.split("\0").filter(Boolean).map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
     const image = env.RV_IMAGE;
     const workdir = env.RV_WORKDIR;
-    const setting = (name: string, fallback: number) => Number(env[name] || fallback);
+    const setting = (name: string, fallback: number) => {
+      const value = Number(env[name] || fallback);
+      // NaN would fire a time limit at once and never end a wait.
+      if (!Number.isFinite(value)) abort(`ABORT: ${name} phải là số, nhận được '${env[name]}'`);
+      return value;
+    };
     const deadline = setting("RV_POD_DEADLINE", 5400);
     const queueWait = setting("RV_QUEUE_WAIT", 1200);
     const runTimeout = setting("RV_RUN_TIMEOUT", 1500);
@@ -101,22 +103,31 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     const kubectl = (args: string[]) => `kubectl -n ${ns} ${args.map(quote).join(" ")}`;
     const query = (args: string[]) => ssh(kubectl(args), { stdio: ["ignore", "pipe", "ignore"] }).out;
     // A child this process can stop, on a signal or when it runs past its limit.
-    const supervised = (name: string, args: string[], options: SpawnOptions, limit?: number) =>
-      new Promise<{ status: number; killed: boolean }>((done) => {
+    const supervised = async (name: string, args: string[], options: SpawnOptions, limit?: number) => {
+      // spawnSync holds back signal handlers: give a pending one its turn before anything new starts.
+      await delay(0);
+      return new Promise<{ status: number; killed: boolean }>((done) => {
         const child = spawn(name, args, options);
-        state.child = child;
+        // A detached child leads its own process group, so the whole pipeline under it can be stopped.
+        const kill = () => {
+          if (!options.detached) child.kill();
+          else if (child.exitCode === null && child.pid) process.kill(-child.pid, "SIGTERM");
+        };
+        state.kill = kill;
         let killed = false;
         const watch = limit === undefined ? undefined : setTimeout(() => {
           killed = true;
-          child.kill();
+          kill();
         }, limit * 1000);
         const end = (status: number) => {
           clearTimeout(watch);
+          state.kill = undefined;
           done({ status, killed });
         };
         child.on("error", () => end(127));
         child.on("exit", (status, signal) => end(statusOf({ status, signal })));
       });
+    };
 
     let pod = `rv-${profile}-${pr}-${Array.from({ length: 6 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[randomInt(36)]).join("")}`;
     let created = false;
@@ -255,7 +266,7 @@ done
     // gzip: the link to the node is a relay at about 170 KB/s, so the raw 28 MB tree took minutes; gzip brings it to about 6.6 MB.
     const excluded = ["./.git", "./.venv", "./reports", "./node_modules", "__pycache__", ".pytest_cache"].map((path) => `--exclude=${path}`).join(" ");
     const shipped = await supervised("sh", ["-c", `tree=$1; shift; tar -C "$tree" -cz --no-xattrs ${excluded} . | "$@"`, "sh", wt, shell, ...shellArgs, `kubectl -n ${ns} exec -i ${pod} -c runner -- ${unpack}`],
-      { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, COPYFILE_DISABLE: "1" } });
+      { detached: true, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, COPYFILE_DISABLE: "1" } });
     if (shipped.status !== 0) abort(`ABORT: không chép được mã PR vào pod ${pod}`);
 
     const piped = async (inputFile: string, output: number | "inherit", line: string, limit: number) => {
@@ -270,7 +281,7 @@ done
       const log = openSync(`${ctl}/setup.out`, "w");
       const setup = await piped(`${profiles}/${profile}.setup.sh`, log, `kubectl -n ${ns} exec -i ${pod} -c runner -- sh -s -- ${pytestStores}`, setupTimeout);
       closeSync(log);
-      const tail = (count: number) => console.error(lines(readFileSync(`${ctl}/setup.out`, "utf8")).slice(-count).join("\n"));
+      const tail = (count: number) => console.error(readFileSync(`${ctl}/setup.out`, "utf8").replace(/\n$/, "").split("\n").slice(-count).join("\n"));
       if (setup.killed) {
         tail(20);
         abort(`ABORT: dựng môi trường quá ${setupTimeout}s`, 124);

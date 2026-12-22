@@ -1489,6 +1489,10 @@ class SummaryGate(unittest.TestCase):
                 self.assertFalse(self.cd.summary_required())
                 os.environ['RULES'] = tmp
                 self.assertFalse(self.cd.summary_required())
+                pathlib.Path(tmp, 'draft_template.md').write_text('## Tóm tắt cho người duyệt\n')
+                os.environ['RULES'] = os.pathsep.join([tmp, str(HERE)])
+                self.assertTrue(self.cd.summary_required())
+                os.environ['RULES'] = tmp
                 pathlib.Path(tmp, 'draft_template.md').write_text('## PR này làm gì\n')
                 self.assertFalse(self.cd.summary_required())
                 pathlib.Path(tmp, 'draft_template.md').write_text(f'## {self.cd.SUMMARY}\n')

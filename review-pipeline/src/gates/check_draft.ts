@@ -173,8 +173,8 @@ const labelled = (sec: string, label: string) =>
 
 /** Only a project whose draft_template.md has the Tóm tắt section is held to it: the other projects share this checker. */
 export function summaryRequired(): boolean {
-  const tpl = process.env.RULES ? join(process.env.RULES, "draft_template.md") : "";
-  return isFile(tpl) && readText(tpl).includes(`## ${SUMMARY}`);
+  const tpl = template(process.env.RULES);
+  return !!tpl && readText(tpl).includes(`## ${SUMMARY}`);
 }
 
 /** The last approver reads the draft top-down: verdict, what the author must do, what waits for dev. Evidence tables come after it. */

@@ -1621,6 +1621,40 @@ class LocalPaths(unittest.TestCase):
         self.assertIn('import { localPaths } from "./local_paths.ts";', source)
 
 
+class BuildPayload(unittest.TestCase):
+    DRAFT = (
+        'Planned event: `REQUEST_CHANGES`\r\nReviewed head: `' + 'a' * 40 + '`\r\n\r\n## Comment đã có\r\n\r\n'
+        '**Body (EN, sẽ post):**\r\n\r\nTwo things.\r\n\r\n**Vì sao**: x\r\n\r\n'
+        '### 1. `app/x.py` L3-L5 (RIGHT)\r\n\r\n**Comment (EN, sẽ post):**\r\n\r\nLeaks the token.\r\n\r\n**Vì sao**: y\r\n\r\n'
+        'Reply to Joel comment `42`\r\n\r\n**Reply (EN, sẽ post):**\r\n\r\nAgreed.\r\n\r\n**Vì sao**: z\r\n')
+
+    def build(self, draft_text):
+        import os
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        (root / 'tools').mkdir()
+        (root / 'tools/build_payload.py').symlink_to(HERE / 'build_payload.py')
+        (root / '9.md').write_bytes(draft_text.encode())
+        done = subprocess.run([sys.executable, str(root / 'tools/build_payload.py'), '9'], env=dict(os.environ, POST_DIR=str(root / 'post')),
+                              capture_output=True, text=True)
+        return done, root / 'post'
+
+    def test_the_draft_beside_the_linked_tools_folder_becomes_review_and_reply_payloads(self):
+        done, post = self.build(self.DRAFT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        review = json.loads((post / '9.review.json').read_text())
+        self.assertEqual(review, {'commit_id': 'a' * 40, 'event': 'REQUEST_CHANGES', 'body': 'Two things.', 'comments': [
+            {'path': 'app/x.py', 'side': 'RIGHT', 'body': 'Leaks the token.', 'line': 5, 'start_line': 3, 'start_side': 'RIGHT'}]})
+        self.assertEqual((post / '9.reply-42.json').read_text(), '{"body": "Agreed."}')
+        self.assertIn('inline app/x.py L3-L5 RIGHT (16 chars)', done.stdout)
+
+    def test_a_draft_without_a_reviewed_head_builds_nothing(self):
+        done, post = self.build('Planned event: `APPROVE`\n')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(list(post.glob('*.json')), [])
+
+
 class PostGuardPayload(unittest.TestCase):
     """The guard's last check runs on the payload the POST sends, after the pin: a stale payload with a local path stops."""
 

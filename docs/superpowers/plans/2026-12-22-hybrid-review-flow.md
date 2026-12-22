@@ -133,7 +133,7 @@ User decision (2026-12-22): commit each shippable increment. No push.
 - `ts_bridge.py` lets the existing Python tests call the TypeScript exports.
 - Parity: `check_draft` on 1090 runs over real drafts (full and `--step 04`), 0 output or exit-code differences.
 - A payload of the wrong shape still stops the post (exit 2), with a test.
-- Still open in Increment 4: `build_payload`, `post_guard`, `review_board`.
+- `src/gates/build_payload.ts` builds the payloads; 627 real drafts give the same exit code, preview and files. `post_guard` and `review_board` are still open.
 - Tests: `npm test` 661/0, pytest 317 pass, 1 skip with `python3.12` on PATH.
 
 ### Pre-existing issues confirmed not caused by this work

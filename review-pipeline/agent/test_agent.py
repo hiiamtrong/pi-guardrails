@@ -194,6 +194,68 @@ done
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertFalse((self.root / 'review/reports/reviews/10.md').exists())
 
+    def token_env(self, login='{"claude": 1}'):
+        """A node that records the secret patch, and a fake `security`: the real Keychain is never read."""
+        home = self.root / 'home'
+        home.mkdir(exist_ok=True)
+        env = {**self.fake_ssh(), 'HOME': str(home), 'ENV_SRC': str(self.root / 'repo.env'), **{key: '' for key in (
+            'GH_TOKEN_THEO', 'GH_TOKEN_HARVEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CREDENTIALS_B64', 'OPENCODE_API_KEY', 'NOTION_TOKEN')}}
+        (self.root / 'ssh-bin/ssh').write_text(f'#!/bin/sh\ncase "$*" in *"patch secret"*) cat > "{self.root}/patch" ;; esac\n')
+        security = self.root / 'ssh-bin/security'
+        security.write_text(f"#!/bin/sh\nprintf '%s\\n' '{login}'\n" if login else '#!/bin/sh\nexit 44\n')
+        security.chmod(0o755)
+        return env
+
+    def test_set_secrets_keeps_adds_and_applies_without_printing_a_token(self):
+        env = self.token_env()
+        (self.root / 'repo.env').write_text('THEO_GIT_TOKEN=theo-seed\n')
+        tokens = self.root / 'tokens.env'
+        tokens.write_text('NOTION_TOKEN=old-notion')
+        result = run(['bash', str(HERE / 'set-secrets.sh'), str(tokens)], env=env, input='\n  harvey-new  \n\nkey-new\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        sent = json.loads((self.root / 'patch').read_text())['stringData']
+        self.assertEqual(sent, {'GH_TOKEN_THEO': 'theo-seed', 'GH_TOKEN_HARVEY': 'harvey-new', 'OPENCODE_API_KEY': 'key-new',
+                                'NOTION_TOKEN': 'old-notion', 'CLAUDE_CREDENTIALS_B64': 'eyJjbGF1ZGUiOiAxfQ=='})
+        self.assertEqual(tokens.stat().st_mode & 0o777, 0o600)
+        for secret in ('theo-seed', 'harvey-new', 'key-new', 'old-notion', 'eyJj'):
+            self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_set_secrets_copies_the_login_again_only_when_asked(self):
+        env = self.token_env(login='renewed')
+        tokens = self.root / 'tokens.env'
+        kept = 'GH_TOKEN_THEO=a\nGH_TOKEN_HARVEY=b\nOPENCODE_API_KEY=c\nCLAUDE_CREDENTIALS_B64=old\n'
+        for flags, expected in (([], 'old'), (['--refresh-credentials'], 'cmVuZXdlZA==')):
+            tokens.write_text(kept)
+            result = run(['bash', str(HERE / 'set-secrets.sh'), *flags, str(tokens)], env=env, input='\n\n\n\n')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f'CLAUDE_CREDENTIALS_B64={expected}\n', tokens.read_text())
+
+    def test_set_secrets_applies_nothing_when_the_input_ends_early(self):
+        env = self.token_env(login='')
+        tokens = self.root / 'tokens.env'
+        tokens.write_text('GH_TOKEN_THEO=a\n')
+        result = run(['bash', str(HERE / 'set-secrets.sh'), str(tokens)], env=env, input='\n')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse((self.root / 'patch').exists())
+        self.assertEqual(tokens.read_text(), 'GH_TOKEN_THEO=a\n')
+
+    def test_check_tokens_reports_each_login_and_prints_no_token(self):
+        env = self.token_env()
+        gh = self.root / 'ssh-bin/gh'
+        gh.write_text('#!/bin/sh\ncase "$*" in\n  "api -i user") printf "X-OAuth-Scopes: repo, gist\\r\\n\\r\\n{}" ;;\n'
+                      '  "api user -q .login") echo "who-$GH_TOKEN" | tr a-z A-Z ;;\n  *) echo 42 ;;\nesac\n')
+        gh.chmod(0o755)
+        tokens = self.root / 'tokens.env'
+        tokens.write_text('THEO_GIT_TOKEN=abc\nOPENCODE_API_KEY=12345\n')
+        result = run(['bash', str(HERE / 'check-tokens.sh'), str(tokens)], env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            'GH_TOKEN_THEO  login=WHO-ABC scopes=[repo, gist] đọc swaglive/swag-server: 42',
+            'GH_TOKEN_HARVEY trống, chưa nạp',
+            'CLAUDE_CODE_OAUTH_TOKEN trống (claude setup-token)',
+            'OPENCODE_API_KEY có (5 ký tự)',
+        ])
+
     def test_secrets_patches_when_every_required_key_is_there(self):
         env = {**self.fake_ssh(), 'HOME': str(self.root / 'home'), 'GH_TOKEN_THEO': 'token', 'GH_TOKEN_HARVEY': 'token',
                'OPENCODE_API_KEY': 'token', 'NOTION_TOKEN': 'token'}

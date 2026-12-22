@@ -3,15 +3,17 @@ import os
 import pathlib
 import subprocess
 import tempfile
+import shutil
 import unittest
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import pipeline_ui
 from ts_bridge import TsModule
 
+NODE_DIR = pathlib.Path(str(shutil.which('node'))).parent
 consumer_impact = TsModule('consumer_impact')
+pipeline_ui = TsModule('pipeline_ui', 'src')
 
 HEAD = 'a' * 40
 REV = 'b' * 40
@@ -206,7 +208,7 @@ class ConsumerImpact(unittest.TestCase):
                 (overlay / item.name).symlink_to(item)
         rv = pathlib.Path(self.tmp.name) / 'rv'
         rv.mkdir()
-        env = {'PATH': f'{pathlib.Path(sys.executable).parent}:/usr/bin:/bin', 'RV': str(rv), 'PYTHONDONTWRITEBYTECODE': '1'}
+        env = {'PATH': f'{pathlib.Path(sys.executable).parent}:{NODE_DIR}:/usr/bin:/bin', 'RV': str(rv), 'PYTHONDONTWRITEBYTECODE': '1'}
         done = subprocess.run([sys.executable, '-I', str(overlay / 'pipeline_step.py'), 'start', '1', '02'],
                               env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -38,6 +38,14 @@ test("recent activity in a running step names the step and the latest note", () 
   assert.match(text, /M3 xong/);
 });
 
+test("a step waiting for the human says who and what to do", () => {
+  const { steps, meta } = model([
+    { ts: 1, step: "05", state: "start", msg: "" },
+    { ts: 2, step: "05", state: "done", msg: "", verdict: "manual", items: [] },
+  ]);
+  assert.match(bannerOf(steps, meta, 3)[1], /OK post/);
+});
+
 test("three identical failures collapse into one row, two stay separate", () => {
   const fail = (msg: string): Item => ({ st: "FAIL", name: "", msg, detail: [] });
   const three = group([fail("'a.py': x"), fail("'b.py': x"), fail("'c.py': x")]);

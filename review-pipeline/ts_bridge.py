@@ -22,8 +22,8 @@ if (name === undefined) {
 
 
 class TsModule:
-    def __init__(self, name):
-        self._file = str(HERE / 'src/gates' / f'{name}.ts')
+    def __init__(self, name, folder='src/gates'):
+        self._file = str(HERE / folder / f'{name}.ts')
         self.results = []
         self._exports = self._node()
 

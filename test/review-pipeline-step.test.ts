@@ -54,6 +54,14 @@ test("a running step carries a since mark, a finished one its duration, and a st
   assert.ok(lines.includes(`· 02 ${NAME["02"]}`));
 });
 
+test("a step longer than a minute is written in minutes and seconds", () => {
+  const lines = widgetLines(PR, [
+    { ts: 100, step: "03", state: "start", msg: "" },
+    { ts: 225, step: "03", state: "done", msg: "", verdict: "pass", items: [] },
+  ], 1000);
+  assert.ok(lines.includes(`✔ 03 ${NAME["03"]} (2m05s)`));
+});
+
 test("a red step names how many of its gates failed", () => {
   const lines = widgetLines(PR, [
     { ts: 900, step: "03", state: "start", msg: "" },

@@ -254,7 +254,7 @@ class DocsOnly(unittest.TestCase):
 class ParallelNotes(unittest.TestCase):
     def test_forty_notes_at_once_all_succeed_and_all_land(self):
         with tempfile.TemporaryDirectory() as rv:
-            env = {'RV': rv, 'PATH': '/usr/bin:/bin'}
+            env = {'RV': rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin'}
             procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'note', '1', '00', '--msg', f'n{i}'],
                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(40)]
             results = []
@@ -271,13 +271,12 @@ class ParallelNotes(unittest.TestCase):
 
 
 sys.path.insert(0, str(HERE))
-import pipeline_ui
 from ts_bridge import TsModule
 
 
 def step(rv, *args, check=True, env=None):
     done = subprocess.run([sys.executable, '-I', str(HERE / 'pipeline_step.py'), *args],
-                          env={'RV': rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'REVIEW_PIPELINE_HOME': rv, **(env or {})}, capture_output=True, text=True)
+                          env={'RV': rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'REVIEW_PIPELINE_HOME': rv, **(env or {})}, capture_output=True, text=True)
     if check:
         assert done.returncode == 0, done.stderr
     return done
@@ -387,7 +386,7 @@ class Server(Session):
     def test_two_reviews_started_at_once_each_get_their_own_page(self):
         for _ in range(4):
             procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'begin', pr, '--no-open'],
-                                      env={'RV': self.rv, 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                      env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                      for pr in ('1', '2')]
             for proc in procs:
                 proc.communicate()
@@ -403,13 +402,13 @@ class Server(Session):
     def test_two_begins_for_the_same_review_at_once_start_one_server(self):
         for _ in range(4):
             procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'begin', '1', '--no-open'],
-                                      env={'RV': self.rv, 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                      env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                      for _ in range(2)]
             for proc in procs:
                 proc.communicate()
             self.assertEqual([proc.returncode for proc in procs], [0, 0])
             servers = [line for line in subprocess.run(['ps', '-axo', 'command='], capture_output=True, text=True).stdout.splitlines()
-                       if 'pipeline_ui.py 1 --work' in line and self.rv in line]
+                       if re.search(r'pipeline_ui\.(py|ts) 1 --work', line) and self.rv in line]
             self.assertEqual(len(servers), 1, servers)
             step(self.rv, 'stop', '1')
             step(self.rv, 'end', '1')
@@ -463,63 +462,6 @@ class WaitingStep(Session):
         _, data = begin(self.rv, '1')
         assert data is not None
         self.assertEqual((data['next'], data['waiting'], data['done']), ('00', None, []))
-
-
-class PortBinding(unittest.TestCase):
-    def test_a_port_held_on_every_address_is_skipped(self):
-        import socket
-        for _ in range(20):
-            probe = socket.socket()
-            probe.bind(('127.0.0.1', 0))
-            first = probe.getsockname()[1]
-            probe.close()
-            wildcard = socket.socket()
-            wildcard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                wildcard.bind(('0.0.0.0', first))
-            except OSError:
-                wildcard.close()
-                continue
-            wildcard.listen(1)
-            break
-        else:
-            self.skipTest('no free port')
-        saved = pipeline_ui.PORTS
-        pipeline_ui.PORTS = range(first, first + 2)
-        try:
-            server = pipeline_ui.bind(None, 0)
-        finally:
-            pipeline_ui.PORTS = saved
-            wildcard.close()
-        try:
-            self.assertEqual(server.server_address[1], first + 1)
-        finally:
-            server.server_close()
-
-
-class IdleBanner(unittest.TestCase):
-    def banner(self, idle):
-        now = 10_000.0
-        events = [{'ts': now - idle - 5, 'step': '-', 'state': 'begin'}, {'ts': now - idle - 4, 'step': '03', 'state': 'start', 'msg': 'chạy'},
-                  {'ts': now - idle, 'step': '03', 'state': 'note', 'msg': 'M3 xong'}]
-        steps, meta = pipeline_ui.model(events)
-        return pipeline_ui.banner_of(steps, meta, now)
-
-    def test_recent_activity_shows_the_running_step(self):
-        kind, text = self.banner(60)
-        self.assertEqual(kind, 'run')
-        self.assertIn('Đang ở bước 03', text)
-
-    def test_five_minutes_of_silence_warns_and_keeps_the_last_note(self):
-        kind, text = self.banner(300)
-        self.assertEqual(kind, 'wait')
-        self.assertIn('chưa có ghi chú mới', text)
-        self.assertIn('M3 xong', text)
-
-    def test_a_step_waiting_for_the_human_says_who_and_what(self):
-        events = [{'ts': 1, 'step': '05', 'state': 'start'}, {'ts': 2, 'step': '05', 'state': 'done', 'verdict': 'manual', 'items': []}]
-        steps, meta = pipeline_ui.model(events)
-        self.assertIn('OK post', pipeline_ui.banner_of(steps, meta, 3)[1])
 
 
 class StackedBase(unittest.TestCase):
@@ -839,7 +781,7 @@ class LedgerHook(unittest.TestCase):
 
     def done(self, step_no='00', recorder='printf "%s\\n" "$@" > "$ARGV_OUT"\n'):
         stub = self.fake('rv_stub', recorder)
-        env = {'RV': self.rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': str(stub), 'ARGV_OUT': str(self.argv)}
+        env = {'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': str(stub), 'ARGV_OUT': str(self.argv)}
         return subprocess.run([sys.executable, '-I', str(self.tools / 'pipeline_step.py'), 'done', '1', step_no], env=env, capture_output=True, text=True)
 
     def test_abort_item_is_recorded_with_step_and_pr(self):
@@ -897,7 +839,7 @@ class LedgerHook(unittest.TestCase):
         recorded = self.done()
         broken = self.done(recorder='exit 9\n')
         missing = subprocess.run([sys.executable, '-I', str(self.tools / 'pipeline_step.py'), 'done', '1', '00'],
-                                 env={'RV': self.rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': f'{self.rv}/no-such-rv'}, capture_output=True, text=True)
+                                 env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': f'{self.rv}/no-such-rv'}, capture_output=True, text=True)
         self.assertEqual((recorded.returncode, broken.returncode, missing.returncode), (10, 10, 10))
         self.assertEqual(broken.stdout, recorded.stdout)
         self.assertEqual(missing.stdout, recorded.stdout)
@@ -957,7 +899,8 @@ class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertRegex(out, r'07 +after +FAIL')
         self.assertIn(self.REASON, (self.work / '07-after.log').read_text())
-        items = pipeline_ui.collect(self.work, {m['num']: m['st'] for m in pipeline_ui.ROW.finditer(out)})['07'] or []
+        ui = TsModule('pipeline_ui', 'src')
+        items = ui.collect(str(self.work), ui.row_states(out))['07'] or []
         self.assertEqual([i['st'] for i in items], ['FAIL'])
         self.assertTrue(items[0]['msg'].startswith(self.REASON), items[0]['msg'])
         [call] = self.recorded()

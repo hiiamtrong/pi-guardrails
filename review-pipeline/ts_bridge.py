@@ -7,7 +7,7 @@ from typing import Any
 
 HERE = pathlib.Path(__file__).resolve().parent
 SCRIPT = '''
-const [file, name, args] = process.argv.slice(1);
+const [file, name, args] = process.argv.slice(2);
 const module = await import(file);
 if (name === undefined) {
   console.log(JSON.stringify(Object.fromEntries(Object.entries(module).map(([key, value]) => [key, typeof value === 'function' ? { function: true } : { value }]))));
@@ -28,7 +28,7 @@ class TsModule:
         self._exports = self._node()
 
     def _node(self, *argv):
-        done = subprocess.run(['node', '--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', SCRIPT, self._file, *argv],
+        done = subprocess.run(['node', '--experimental-strip-types', '--no-warnings', '--input-type=module', '-e', SCRIPT, '-', self._file, *argv],
                               capture_output=True, text=True)
         if done.returncode:
             raise RuntimeError(done.stderr)

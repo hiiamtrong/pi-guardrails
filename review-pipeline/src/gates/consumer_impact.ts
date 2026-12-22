@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { splitLines } from "../scan/git.ts";
 import { escapeRe, reprList } from "./python.ts";
 import { byBytes } from "./shell.ts";
+import { isMain } from "../is_main.ts";
 
 const SHA = /^[0-9a-f]{40}$/;
 const CITATION = /[\p{L}\p{N}_./-]+:\p{Nd}+/gu;
@@ -159,4 +160,4 @@ export function cli(argv: string[]): number {
   return errors.length ? 1 : 0;
 }
 
-if (import.meta.main) process.exitCode = cli(process.argv.slice(2));
+if (isMain(import.meta)) process.exitCode = cli(process.argv.slice(2));

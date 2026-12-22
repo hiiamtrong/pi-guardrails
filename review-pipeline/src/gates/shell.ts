@@ -40,8 +40,8 @@ export function needReview() {
 }
 
 // GitHub is read as the reviewer through a pinned token. Without one, gh would fall back to whatever account is active.
-export function pinReviewer(stderr: "inherit" | "ignore" = "inherit"): boolean {
-  const token = run("gh", ["auth", "token", "-h", "github.com", "-u", need("REVIEWER")], stderr);
+export function pinReviewer(stderr: "inherit" | "ignore" = "inherit", login = need("REVIEWER")): boolean {
+  const token = run("gh", ["auth", "token", "-h", "github.com", "-u", login], stderr);
   if (token.code !== 0 || !token.out) return false;
   process.env.GH_TOKEN = token.out;
   return true;

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import pathlib
@@ -519,22 +520,6 @@ class IdleBanner(unittest.TestCase):
         events = [{'ts': 1, 'step': '05', 'state': 'start'}, {'ts': 2, 'step': '05', 'state': 'done', 'verdict': 'manual', 'items': []}]
         steps, meta = pipeline_ui.model(events)
         self.assertIn('OK post', pipeline_ui.banner_of(steps, meta, 3)[1])
-
-
-class DescriptionHash(unittest.TestCase):
-    def test_the_guard_hashes_raw_bytes_so_it_matches_shasum_on_a_crlf_description(self):
-        template = (HERE / 'post_guard.template.sh').read_text()
-        match = re.search(r'python3\.12 -c "(import hashlib[^"]*)"', template)
-        assert match is not None
-        snippet = match.group(1)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / 'desc.txt'
-            path.write_bytes(b'## PR\r\nline two\r\n')
-            guard = subprocess.run([sys.executable, '-I', '-c', snippet.replace("$OUT/$D-desc.txt", str(path))],
-                                   capture_output=True, text=True, check=True).stdout.strip()
-            shasum = subprocess.run(['shasum', '-a', '256', str(path)], capture_output=True, text=True, check=True).stdout[:16]
-        self.assertEqual(guard, shasum)
-
 
 
 class StackedBase(unittest.TestCase):
@@ -1655,77 +1640,215 @@ class BuildPayload(unittest.TestCase):
         self.assertEqual(list(post.glob('*.json')), [])
 
 
-class PostGuardPayload(unittest.TestCase):
-    """The guard's last check runs on the payload the POST sends, after the pin: a stale payload with a local path stops."""
+class PostGuard(unittest.TestCase):
+    """The instantiated post guard, end to end against a fake gh: every stop case leaves the post unsent."""
 
-    TEMPLATE = (HERE / 'post_guard.template.sh').read_text()
-    PIN = 'shasum -a 256 -c $D.approved.sha256'
+    FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+f = json.load(open(os.environ['FAKE_GH_STATE']))
+a = sys.argv[1:]
+if a[:2] == ['auth', 'token']:
+    print('tok')
+    sys.exit(0)
+if os.environ.get('GH_TOKEN') != 'tok':
+    sys.exit(4)
+path = next(x for x in a if x == 'user' or x.startswith('repos/'))
+jq = a[a.index('--jq') + 1]
+key = 'body' if jq == '.body' else 'user' if path == 'user' else 'files' if '/files' in path else 'branch' if '/branches/' in path else 'compare' if '/compare/' in path else 'state'
+if key in f.get('broken', []):
+    sys.exit(1)
+sys.stdout.buffer.write((f[key] + '\\n').encode())
+"""
 
-    def guard(self, payloads, template=None):
-        """Run the template's payload check on its own, in a dir holding the given payload files."""
-        template = template or self.TEMPLATE
-        snippet = template[template.index('PAYLOADS='):template.index('echo "guards passed')]
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, payload in payloads.items():
-                pathlib.Path(tmp, name).write_text(json.dumps(payload))
-            script = f'set -u; D=9; TOOLS_DIR={HERE}; fail() {{ echo "ABORT: $*"; exit 1; }}\n{snippet}\necho passed\n'
-            return subprocess.run(['bash', '-c', script], cwd=tmp, capture_output=True, text=True)
+    DEV = 'd' * 40
+    DRAFT = ('## Comment đã có\n\n| id | ai | nội dung | loại | bằng chứng |\n|---|---|---|---|---|\n'
+             '| inline 5 | joel | x | đúng | ran it |\n')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        for folder in ('bin', 'tools', 'post', 'rv/reports/reviews/tools'):
+            (self.tmp / folder).mkdir(parents=True)
+        self.script('bin/gh', self.FAKE_GH)
+        self.script('tools/rv', '#!/bin/sh\nprintf "%s\\n" "$@" > "' + str(self.tmp / 'ledger.txt') + '"\n')
+        self.script('tools/check_base.sh', '#!/bin/sh\n[ "$3" = develop ]\n')
+        self.script('tools/pipeline_status.sh', '#!/bin/sh\necho "GATE 05 PASS"\n[ "$DRAFT" = "$RV/reports/reviews/9.md" ]\n')
+        self.script('rv/reports/reviews/tools/comments_seen.sh', '#!/bin/sh\nexit 0\n')
+        for name in ('seen_from_table.py', 'check_local_paths.py', 'post_guard.sh'):
+            if (HERE / name).exists():
+                (self.tmp / 'tools' / name).symlink_to(HERE / name)
+        (self.tmp / 'rv/reports/reviews/9.md').write_text(self.DRAFT)
+        self.gh: dict = {'user': 'me', 'state': 'open false ' + 'a' * 40 + ' develop', 'files': 'b.py\na.py', 'branch': self.DEV,
+                   'compare': 'docs/x.md', 'body': '## PR\r\nline two\r'}
+        self.files = ['a.py', 'b.py']
+        self.payload('9.review.json', self.review())
+        self.pin()
+        (self.tmp / 'post/9.seen').write_text('inline:5\n')
+
+    def script(self, name, text):
+        path = self.tmp / name
+        path.write_text(text)
+        path.chmod(0o755)
 
     def review(self, body='Clean body.', inline='Clean inline.'):
         return {'commit_id': 'a' * 40, 'event': 'COMMENT', 'body': body, 'comments': [{'path': 'a.py', 'line': 3, 'body': inline}]}
 
-    def test_a_failed_check_is_reported_to_the_ledger_and_still_stops_the_post(self):
-        lines = {line.split('=')[0].split('(')[0]: line for line in self.TEMPLATE.splitlines()}
-        with tempfile.TemporaryDirectory() as tmp:
-            stub = pathlib.Path(tmp, 'rv')
-            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGV_OUT"\n')
-            stub.chmod(0o755)
-            script = f'set -u; N=9; RV=/nonexistent; TOOLS_DIR=/nonexistent; {lines["RV_BIN"]}\n{lines["fail"]}\nfail "head moved: a b"\necho not reached\n'
-            done = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env={'PATH': '/usr/bin:/bin', 'RV_BIN': str(stub), 'ARGV_OUT': f'{tmp}/argv.txt'})
-            argv = pathlib.Path(tmp, 'argv.txt').read_text().splitlines()
-        self.assertEqual((done.returncode, done.stdout.strip()), (1, 'ABORT: head moved: a b'))
-        self.assertEqual(argv[:1], ['record'])
-        for pair in (('--component', 'post_guard'), ('--step', '06'), ('--pr', '9'), ('--message', 'ABORT: head moved: a b')):
-            self.assertEqual(argv[argv.index(pair[0]) + 1], pair[1], pair)
+    def payload(self, name, value):
+        (self.tmp / 'post' / name).write_text(value if isinstance(value, str) else json.dumps(value))
 
-    def test_it_runs_after_the_pin_check_and_before_guards_passed(self):
-        order = [self.TEMPLATE.index(s) for s in (self.PIN, 'check_local_paths.py', 'echo "guards passed')]
-        self.assertEqual(order, sorted(order))
+    def pin(self):
+        digest = hashlib.sha256((self.tmp / 'post/9.review.json').read_bytes()).hexdigest()
+        (self.tmp / 'post/9.approved.sha256').write_text(f'{digest}  9.review.json\n')
 
-    def test_a_clean_payload_and_clean_replies_pass(self):
-        done = self.guard({'9.review.json': self.review(), '9.reply-5.json': {'body': 'Thanks, fixed.'}})
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, 'passed'))
+    def files_sha(self):
+        return hashlib.sha256(''.join(f'{name}\n' for name in self.files).encode()).hexdigest()[:16]
 
-    def test_a_local_path_in_the_body_stops_the_post(self):
-        done = self.guard({'9.review.json': self.review(body='Run log in evidence/9/runs.txt.')})
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('ABORT: the payload cites paths only this machine has: ', done.stdout)
-        self.assertIn('evidence/9/runs.txt.', done.stdout)
+    def guard(self, event='COMMENT', dev10=None, desc=None, watch='^db/', template=None):
+        import os
+        desc = desc or hashlib.sha256(b'## PR\r\nline two\r\n').hexdigest()[:16]
+        script = template or (HERE / 'post_guard.template.sh').read_text()
+        for key, value in (('REPO', 'o/r'), ('REVIEWER', 'me'), ('PR', '9'), ('DRAFT', '9'), ('DEV10', dev10 or self.DEV[:10]),
+                           ('EVENT', event), ('FILES_SHA16', self.files_sha()), ('DESC_SHA16', desc)):
+            script = script.replace(f'__{key}__', value)
+        self.script('post/9-guard.sh', script)
+        (self.tmp / 'gh.json').write_text(json.dumps(self.gh))
+        env = {'PATH': f'{self.tmp}/bin:{os.environ["PATH"]}', 'HOME': str(self.tmp), 'RV': str(self.tmp / 'rv'),
+               'TOOLS_DIR': str(self.tmp / 'tools'), 'POST_DIR': str(self.tmp / 'post'), 'FAKE_GH_STATE': str(self.tmp / 'gh.json')}
+        if watch is not None:
+            env.update(BASE_BRANCH='develop', WATCH_PATHS=watch)
+        return subprocess.run(['bash', str(self.tmp / 'post/9-guard.sh')], cwd=self.tmp, env=env, capture_output=True, text=True)
 
-    def test_a_local_path_in_an_inline_comment_stops_the_post(self):
-        done = self.guard({'9.review.json': self.review(inline='See /tmp/rv/post/9.review.json.')})
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('/tmp/rv/post/9.review.json.', done.stdout)
+    def stops(self, message, **options):
+        done = self.guard(**options)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f'ABORT: {message}', done.stdout)
 
-    def test_a_local_path_in_a_reply_stops_the_post(self):
-        done = self.guard({'9.review.json': self.review(), '9.reply-5.json': {'body': 'ran it in /Users/me/Works/x'}})
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('/Users/me/Works/x', done.stdout)
+    def passes(self, **options):
+        done = self.guard(**options)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('guards passed at ', done.stdout)
+        return done
 
-    def test_a_payload_of_the_wrong_shape_is_not_read_as_clean(self):
-        for payload in ([], 7, {'body': 7}, {'comments': 'x'}, {'comments': ['x']}):
-            done = self.guard({'9.review.json': payload})
-            self.assertEqual(done.returncode, 1, payload)
+    def test_a_clean_post_passes_and_hashes_the_raw_crlf_description(self):
+        done = self.passes()
+        self.assertIn(f'ICT (head {"a" * 10}, develop {"d" * 10}, pin ', done.stdout)
+        self.assertEqual((self.tmp / 'post/9-desc.txt').read_bytes(), b'## PR\r\nline two\r\n')
+        self.assertFalse((self.tmp / 'ledger.txt').exists())
 
-    def test_an_unreadable_payload_stops_the_post_too(self):
-        done = self.guard({'9.review.json': 'not a review'})
-        self.assertEqual(done.returncode, 1)
+    def test_an_abort_is_recorded_in_the_ledger(self):
+        self.stops('event is COMMENT, expected APPROVE', event='APPROVE')
+        argv = (self.tmp / 'ledger.txt').read_text().splitlines()
+        self.assertEqual(argv[0], 'record')
+        for flag, value in (('--component', 'post_guard'), ('--step', '06'), ('--pr', '9'),
+                            ('--message', 'ABORT: event is COMMENT, expected APPROVE')):
+            self.assertEqual(argv[argv.index(flag) + 1], value, flag)
 
-    def test_without_the_check_the_same_payload_passes(self):
-        """The revert: drop the guard's line and the dirty payload goes through, so the tests above fail for the right reason."""
-        without = '\n'.join(line for line in self.TEMPLATE.split('\n') if not line.startswith('LOCAL='))
-        done = self.guard({'9.review.json': self.review(body='Run log in evidence/9/runs.txt.')}, template=without)
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, 'passed'))
+    def test_another_accounts_token_stops(self):
+        self.gh['user'] = 'someone-else'
+        self.stops("token is not me's")
+
+    def test_a_moved_head_stops(self):
+        self.gh['state'] = 'open false ' + 'b' * 40 + ' develop'
+        self.stops('PR state changed: open false')
+
+    def test_a_wrong_base_stops(self):
+        self.gh['state'] = 'open false ' + 'a' * 40 + ' main'
+        self.stops('PR base is main: not develop')
+
+    def test_a_changed_file_list_stops(self):
+        self.gh['files'] = 'a.py\nc.py'
+        self.stops("the PR's file list changed: a.py c.py")
+
+    def test_an_api_error_stops(self):
+        for key, message in (('user', 'could not read the user'), ('state', 'could not read the PR'), ('files', "could not list the PR's files"),
+                             ('branch', 'could not read develop'), ('body', 'could not read the description')):
+            self.gh['broken'] = [key]
+            self.stops(message)
+
+    def test_a_changed_description_stops(self):
+        self.gh['body'] = '## PR\nline two'
+        self.stops('description changed')
+
+    def test_a_base_move_is_checked_against_the_watchlist(self):
+        old = 'c' * 10
+        self.gh['compare'] = 'docs/x.md\ndb/y.sql'
+        self.stops(f'develop moved to {"d" * 10} and touched the watchlist: db/y.sql ', dev10=old)
+        self.stops('develop moved to dddddddddd and no watchPaths is set', dev10=old, watch=None)
+        self.gh['compare'] = 'docs/x.md'
+        self.assertIn('(1 files), none on the watchlist', self.passes(dev10=old).stdout)
+        self.gh['compare'] = ''
+        self.stops('develop moved by 0 files', dev10=old)
+        self.gh['broken'] = ['compare']
+        self.stops('could not compare develop', dev10=old)
+
+    def test_a_watch_line_the_project_step_rewrote_wins(self):
+        template = (HERE / 'post_guard.template.sh').read_text()
+        line = next(x for x in template.splitlines() if x.startswith('WATCH='))
+        self.gh['compare'] = 'db/y.sql'
+        self.stops('develop moved to dddddddddd and touched the watchlist: db/y.sql ', dev10='c' * 10, watch=None,
+                   template=template.replace(line, "WATCH='^db/'"))
+
+    def test_a_missing_or_different_seen_list_stops(self):
+        (self.tmp / 'post/9.seen').write_text('inline:5\ninline:6\n')
+        self.stops("9.seen is not the draft's Comment table")
+        (self.tmp / 'post/9.seen').unlink()
+        self.stops('no 9.seen')
+
+    def test_a_red_pipeline_status_stops(self):
+        self.script('tools/pipeline_status.sh', '#!/bin/sh\necho "GATE 05 FAIL something long"\nexit 1\n')
+        self.stops('pipeline_status is red: GATE 05 FAIL somethi ')
+
+    def test_an_unseen_comment_stops_a_bots_too(self):
+        self.script('rv/reports/reviews/tools/comments_seen.sh', '#!/bin/sh\nprintf "inline:7 bot\\nconv:8\\n"\nexit 1\n')
+        self.stops('comments not in the draft (rc=1): inline:7 bot|conv:8\n')
+
+    def test_a_payload_edited_after_the_pin_stops_before_its_content_is_read(self):
+        self.payload('9.review.json', self.review(body='Run log in evidence/9/runs.txt.'))
+        self.stops('payload differs from the approved text')
+
+    def test_a_local_path_in_the_pinned_payload_or_a_reply_stops(self):
+        for name, payload, cited in (('9.review.json', self.review(body='Run log in evidence/9/runs.txt.'), 'evidence/9/runs.txt'),
+                                     ('9.review.json', self.review(inline='See /tmp/rv/post/9.review.json.'), '/tmp/rv/post/9.review.json'),
+                                     ('9.reply-5.json', {'body': 'ran it in /Users/me/Works/x'}, '/Users/me/Works/x')):
+            self.payload('9.review.json', self.review())
+            (self.tmp / 'post/9.reply-5.json').unlink(missing_ok=True)
+            self.payload(name, payload)
+            self.pin()
+            done = self.guard()
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn('ABORT: the payload cites paths only this machine has: ', done.stdout)
+            self.assertIn(cited, done.stdout)
+
+    def test_a_reply_of_the_wrong_shape_or_unreadable_is_not_read_as_clean(self):
+        for payload in ([], 7, {'body': 7}, {'comments': 'x'}, {'comments': ['x']}, 'not json'):
+            self.payload('9.reply-5.json', payload)
+            self.stops('the payload cites paths only this machine has: ')
+
+    def test_an_unreadable_review_payload_stops(self):
+        self.payload('9.review.json', 'not a review')
+        self.stops('could not read the payload')
+
+    def test_a_broken_watch_regex_stops_instead_of_matching_nothing(self):
+        self.gh['compare'] = 'db/y.sql'
+        self.stops('the watchPaths regex is not valid for grep -E', dev10='c' * 10, watch='db/(')
+
+    def test_an_invalid_comment_table_stops_even_when_the_ids_match(self):
+        (self.tmp / 'rv/reports/reviews/9.md').write_text(self.DRAFT.replace('đúng', 'maybe'))
+        self.stops("9.seen is not the draft's Comment table")
+
+    def test_the_documented_command_gives_the_hash_of_any_file_names(self):
+        names = ['-notes.md', "x';touch pwned;'.py", 'x\nRV_PR_FILES\ntouch pwned\n:', 'tính.py', 'Z.py', 'a.py']
+        self.gh['files'] = '\n'.join(names)
+        template = (HERE / 'post_guard.template.sh').read_text()
+        documented = re.search(r"__FILES_SHA16__ is `gh api [^|]*(\|[^`]*)`", template)
+        assert documented, 'the template header no longer gives the command'
+        command = documented.group(1)
+        done = subprocess.run(['bash', '-c', 'cat ' + command], input=self.gh['files'] + '\n', capture_output=True, text=True, check=True)
+        self.files_sha = lambda: done.stdout.strip()
+        self.passes()
+        self.assertFalse(list(self.tmp.rglob('pwned')))
+        self.assertNotIn('pwned', (self.tmp / 'post/9-guard.sh').read_text())
 
 
 class NonAsciiChangedFile(unittest.TestCase):

@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { head, readText, repr } from "./python.ts";
+import { isMain } from "../is_main.ts";
 
 const COMMENT = /^### \d+\. `([^`]+)` L(\d+)(?:-L(\d+))? \((RIGHT|LEFT)\)\s*\n\n\*\*Comment \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao/gms;
 const BODY = /\*\*Body \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao/s;
@@ -51,4 +52,4 @@ export function cli([reviews, number]: string[]): number {
   return 0;
 }
 
-if (import.meta.main) process.exitCode = cli(process.argv.slice(2));
+if (isMain(import.meta)) process.exitCode = cli(process.argv.slice(2));

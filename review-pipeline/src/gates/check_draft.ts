@@ -10,6 +10,7 @@ import * as consumerImpact from "./consumer_impact.ts";
 import { localPaths } from "./local_paths.ts";
 import { escapeRe, head, readText, repr, reprList } from "./python.ts";
 import { byBytes } from "./shell.ts";
+import { isMain } from "../is_main.ts";
 
 export const DEFAULT_POINTS = ["Breaks current production behaviour", "Feature flag", "Serious bug", "Architecture", "Style and conventions", "AI misuse", "Hard to follow"];
 export const POINTS = [...DEFAULT_POINTS];
@@ -502,4 +503,4 @@ export function cli(argv: string[]): number {
   return exit();
 }
 
-if (import.meta.main) process.exitCode = cli(process.argv.slice(2));
+if (isMain(import.meta)) process.exitCode = cli(process.argv.slice(2));

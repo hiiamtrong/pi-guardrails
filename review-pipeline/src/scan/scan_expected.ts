@@ -8,6 +8,7 @@ import type { Node } from "web-tree-sitter";
 
 import { changedNames, git } from "./git.ts";
 import { parsePython } from "./python.ts";
+import { isMain } from "../is_main.ts";
 
 const row = (node: Node) => node.startPosition.row + 1;
 
@@ -105,7 +106,7 @@ export async function scanExpected(wt: string, base: string, head: string): Prom
   return out;
 }
 
-if (import.meta.main) {
+if (isMain(import.meta)) {
   const [wt, base, head] = process.argv.slice(2);
   const out = await scanExpected(wt, base, head);
   process.stdout.write(`${out.length ? out.join("\n") : "NONE"}\n`);

@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { changedNames, git, newPath, splitLines } from "./git.ts";
 import { docstringLines } from "./python.ts";
 import { ext, isTest, loadTriggers, pyRegex, type Vocabulary } from "./triggers_config.ts";
+import { isMain } from "../is_main.ts";
 
 type Row = [trigger: string, location: string, func: string, code: string];
 type Change = [kind: string, line: number, text: string];
@@ -306,7 +307,7 @@ export function formatRows(rows: Row[]): string {
   return [...unique.values()].map((row) => `${row.join("\t")}\n`).join("");
 }
 
-if (import.meta.main) {
+if (isMain(import.meta)) {
   const [wt, base, head, desc] = process.argv.slice(2);
   try {
     process.stdout.write(formatRows(await scanTriggers(wt, base, head, desc)));

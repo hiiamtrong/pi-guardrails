@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { byBytes } from "./shell.ts";
+import { isMain } from "../is_main.ts";
 
 // The PR reader opens this text on GitHub, where a path that exists on my machine only is a dead end: a claim names
 // a test, a `file:dòng` in the diff, a PR or a commit instead, and the run log stays in the draft. #19823 shipped a
@@ -58,4 +59,4 @@ export function cli(argv: string[]): number {
   return hits.length ? 1 : 0;
 }
 
-if (import.meta.main) process.exitCode = cli(process.argv.slice(2));
+if (isMain(import.meta)) process.exitCode = cli(process.argv.slice(2));

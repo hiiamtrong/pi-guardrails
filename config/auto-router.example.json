@@ -11,7 +11,7 @@
         "opencode-go/glm-5.3-flash"
       ],
       "standard": [
-        "claude-bridge/claude-sonnet-5-5",
+        "claude-bridge/claude-sonnet-5-6",
         "opencode-go/glm-5.3",
         "opencode-go/kimi-k3.1-pro"
       ],
@@ -22,7 +22,7 @@
       ]
     },
     "vision": [
-      "claude-bridge/claude-sonnet-5-5",
+      "claude-bridge/claude-sonnet-5-6",
       "opencode-go/kimi-k3.1-pro"
     ]
   },
@@ -32,14 +32,14 @@
         "claude-bridge/claude-haiku-5-5"
       ],
       "standard": [
-        "claude-bridge/claude-sonnet-5-5"
+        "claude-bridge/claude-sonnet-5-6"
       ],
       "heavy": [
         "claude-bridge/claude-opus-5-5"
       ]
     },
     "vision": [
-      "claude-bridge/claude-sonnet-5-5"
+      "claude-bridge/claude-sonnet-5-6"
     ]
   },
   "openai": {

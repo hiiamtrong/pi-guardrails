@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { afterEach, mock } from "node:test";
@@ -16,10 +16,10 @@ writeFileSync(
     anthropic: {
       tiers: {
         light: ["claude-bridge/claude-haiku-5-5"],
-        standard: ["claude-bridge/claude-sonnet-5-5"],
+        standard: ["claude-bridge/claude-sonnet-5-6"],
         heavy: ["claude-bridge/claude-opus-5-5"],
       },
-      vision: ["claude-bridge/claude-sonnet-5-5"],
+      vision: ["claude-bridge/claude-sonnet-5-6"],
     },
   }),
 );
@@ -27,7 +27,7 @@ process.env.PI_CODING_AGENT_DIR = join(dir, "default-profile");
 process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
 process.env.PI_AUTO_ROUTER_STATE = join(dir, "state.json");
 process.env.PI_QUOTA_AUTH = join(dir, "no-auth.json");
-const { default: ext, benchFor, classifyTier, loadConfig } = await import("../extensions/auto-router.ts");
+const { default: ext, benchFor, classifyTier, loadConfig, upgradeRefs } = await import("../extensions/auto-router.ts");
 
 type Def = {
   id: string;
@@ -49,7 +49,7 @@ ext({
 const REFS = [
   "claude-bridge/claude-haiku-5-5",
   "opencode-go/glm-5.3-flash",
-  "claude-bridge/claude-sonnet-5-5",
+  "claude-bridge/claude-sonnet-5-6",
   "opencode-go/kimi-k3.1-pro",
   "claude-bridge/claude-opus-5-5",
   "opencode-go/glm-5.3",
@@ -102,8 +102,8 @@ afterEach(() => {
 
 test("no classifier credentials: standard tier, first candidate", async () => {
   const r = await def.route(req({ reason: "user" }), makeCtx().ctx);
-  assert.equal(r.model.id, "claude-sonnet-5-5");
-  assert.deepEqual(r.state, { tier: "standard", model: "claude-bridge/claude-sonnet-5-5" });
+  assert.equal(r.model.id, "claude-sonnet-5-6");
+  assert.deepEqual(r.state, { tier: "standard", model: "claude-bridge/claude-sonnet-5-6" });
 });
 
 test("continuation keeps the model and returns the same state object", async () => {
@@ -130,10 +130,10 @@ test("retry after 429 switches model and benches it for 30 minutes", async () =>
     req({ reason: "retry", state, failed: { model: kimi, message: { errorMessage: "429 rate limit" } } }),
     ctx,
   );
-  assert.equal(r.model.id, "claude-sonnet-5-5");
+  assert.equal(r.model.id, "claude-sonnet-5-6");
   const user = async () => (await def.route(req({ reason: "user", previous: { model: kimi } }), ctx)).model.id;
   now += 29 * 60_000;
-  assert.equal(await user(), "claude-sonnet-5-5");
+  assert.equal(await user(), "claude-sonnet-5-6");
   now += 2 * 60_000;
   assert.equal(await user(), "kimi-k3.1-pro");
 });
@@ -145,9 +145,9 @@ test("model switches notify the UI with the destination and reason, without leak
   ctx.ui = { notify: (message: string) => notices.push(message) };
   const state = { tier: "standard", model: "opencode-go/kimi-k3.1-pro" };
   await def.route(req({ reason: "retry", state, failed: { model: kimi, message: { errorMessage: "429 rate limit secret-value" } } }), ctx);
-  assert.deepEqual(notices, ["Auto router: opencode-go/kimi-k3.1-pro → claude-bridge/claude-sonnet-5-5 (rate limit or quota)"]);
+  assert.deepEqual(notices, ["Auto router: opencode-go/kimi-k3.1-pro → claude-bridge/claude-sonnet-5-6 (rate limit or quota)"]);
   notices.length = 0;
-  await def.route(req({ reason: "continuation", state: { tier: "standard", model: "claude-bridge/claude-sonnet-5-5" } }), ctx);
+  await def.route(req({ reason: "continuation", state: { tier: "standard", model: "claude-bridge/claude-sonnet-5-6" } }), ctx);
   assert.deepEqual(notices, [], "the same model does not notify");
   ctx.hasUI = false;
   await def.route(req({ reason: "user", state, previous: { model: kimi } }), ctx);
@@ -168,7 +168,7 @@ test("the UI explains a tier change and an image route", async () => {
   const notices: string[] = [];
   ctx.hasUI = true;
   ctx.ui = { notify: (message: string) => notices.push(message) };
-  const state = { tier: "standard", model: "claude-bridge/claude-sonnet-5-5" };
+  const state = { tier: "standard", model: "claude-bridge/claude-sonnet-5-6" };
   await def.route(req({ reason: "user", state }), ctx);
   assert.match(notices.pop()!, /\(light tier\)$/);
   await def.route(req({ reason: "user", state, messages: [{ role: "user", content: [{ type: "image" }] }] }), ctx);
@@ -183,7 +183,7 @@ test("retry after overload benches the model for only 2 minutes", async () => {
     ctx,
   );
   const user = async () => (await def.route(req({ reason: "user", previous: { model: kimi } }), ctx)).model.id;
-  assert.equal(await user(), "claude-sonnet-5-5");
+  assert.equal(await user(), "claude-sonnet-5-6");
   now += 3 * 60_000;
   assert.equal(await user(), "kimi-k3.1-pro");
 });
@@ -200,7 +200,7 @@ test("retry without state takes the tier of the failed model", async () => {
 test("a turn that ends with a quota error benches that model without a retry", async () => {
   const { ctx } = makeCtx();
   await handlers.turn_end({
-    message: { role: "assistant", stopReason: "error", errorMessage: "insufficient_quota", provider: "claude-bridge", model: "claude-sonnet-5-5" },
+    message: { role: "assistant", stopReason: "error", errorMessage: "insufficient_quota", provider: "claude-bridge", model: "claude-sonnet-5-6" },
   });
   assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "kimi-k3.1-pro");
   await handlers.turn_end({
@@ -323,7 +323,7 @@ test("a tier whose candidates are all benched falls back to the nearest tier", a
     req({ reason: "user" }),
     makeCtx({ configured: ["typesafe"], probabilities: { light: 1 } }).ctx,
   );
-  assert.equal(r.model.id, "claude-sonnet-5-5");
+  assert.equal(r.model.id, "claude-sonnet-5-6");
   assert.equal(r.state.tier, "light");
 });
 
@@ -344,13 +344,13 @@ test("classifier: empty prompt text and a retry without `failed` do not crash", 
   const made = makeCtx({ configured: ["typesafe"], probabilities: { light: 1 } });
   const empty = req({ reason: "user", messages: [{ role: "user", content: "" }] });
   assert.equal(await classifyTier(empty as never, made.ctx, ["typesafe/jev-latest"]), "light");
-  assert.equal((await def.route(req({ reason: "retry" }), makeCtx().ctx)).model.id, "claude-sonnet-5-5");
+  assert.equal((await def.route(req({ reason: "retry" }), makeCtx().ctx)).model.id, "claude-sonnet-5-6");
 });
 
 test("turn_end ignores messages without an error message and non-assistant messages", async () => {
-  await handlers.turn_end({ message: { role: "assistant", stopReason: "error", provider: "claude-bridge", model: "claude-sonnet-5-5" } });
+  await handlers.turn_end({ message: { role: "assistant", stopReason: "error", provider: "claude-bridge", model: "claude-sonnet-5-6" } });
   await handlers.turn_end({ message: { role: "user", content: "429" } });
-  assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "claude-sonnet-5-5");
+  assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "claude-sonnet-5-6");
 });
 
 test("loadConfig: a config path that cannot be read throws instead of silently using defaults", () => {
@@ -365,12 +365,12 @@ test("account refusals (plan or region) bench the model for hours, quota errors 
   assert.equal(benchFor("400 bad request: context too long").model, 0);
   const { ctx } = makeCtx();
   await handlers.turn_end({
-    message: { role: "assistant", stopReason: "error", errorMessage: "model is not supported when using Codex", provider: "claude-bridge", model: "claude-sonnet-5-5" },
+    message: { role: "assistant", stopReason: "error", errorMessage: "model is not supported when using Codex", provider: "claude-bridge", model: "claude-sonnet-5-6" },
   });
   now += 3 * 60 * 60_000;
   assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "kimi-k3.1-pro");
   now += 4 * 60 * 60_000;
-  assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-5");
+  assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-6");
 });
 
 test("benchFor: 429 inside a longer number is not a rate limit", () => {
@@ -414,13 +414,13 @@ test("a tier change re-picks even when the previous model is listed in both tier
 });
 
 test("state object is reused only when both tier and model are unchanged", async () => {
-  const state = { tier: "standard", model: "claude-bridge/claude-sonnet-5-5" };
+  const state = { tier: "standard", model: "claude-bridge/claude-sonnet-5-6" };
   const same = await def.route(req({ reason: "user", state }), makeCtx().ctx);
   assert.equal(same.state, state);
   const other = { tier: "standard", model: "opencode-go/kimi-k3.1-pro" };
   const changed = await def.route(req({ reason: "user", state: other }), makeCtx().ctx);
   assert.notEqual(changed.state, other);
-  assert.equal(changed.state.model, "claude-bridge/claude-sonnet-5-5");
+  assert.equal(changed.state.model, "claude-bridge/claude-sonnet-5-6");
 });
 
 test("classifier: no user message returns the fallback instead of crashing", async () => {
@@ -448,7 +448,7 @@ test("null and undefined: a text block without text, a missing errorMessage and 
   assert.equal(retry.model.id, "kimi-k3.1-pro");
 
   await handlers.turn_end({ message: { role: "assistant", stopReason: "error", errorMessage: "429 rate limit" } });
-  assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "claude-sonnet-5-5");
+  assert.equal((await def.route(req({ reason: "user" }), makeCtx().ctx)).model.id, "claude-sonnet-5-6");
 });
 
 test("classifier: a configured provider that lacks the model, or an answer with no probabilities, falls back", async () => {
@@ -490,7 +490,7 @@ const turnError = (provider: string, model: string, errorMessage: string) =>
 test("a spent plan benches every model of its provider, a plain rate limit only the model", async () => {
   const { ctx } = makeCtx();
   await turnError("claude-bridge", "claude-haiku-5-5", "429 rate limit");
-  assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-5");
+  assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-6");
   now += 60 * 60_000;
   await turnError("claude-bridge", "claude-haiku-5-5", '429: {"type":"GoUsageLimitError","message":"Go usage limit exceeded"}');
   assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "kimi-k3.1-pro");
@@ -505,7 +505,7 @@ test("a retry after a spent plan skips the whole provider", async () => {
     }),
     makeCtx().ctx,
   );
-  assert.equal(r.model.id, "claude-sonnet-5-5");
+  assert.equal(r.model.id, "claude-sonnet-5-6");
   const next = await def.route(req({ reason: "user" }), makeCtx().ctx);
   assert.notEqual(next.model.provider, "opencode-go");
 });
@@ -679,7 +679,7 @@ test("when every model is rested, the one back soonest runs", async () => {
 
 test("a switch resume keeps its tier without another classifier call", async () => {
   const made = makeCtx({ configured: ["typesafe"], probabilities: { light: 1 } });
-  await turnError("claude-bridge", "claude-sonnet-5-5", "429 rate limit");
+  await turnError("claude-bridge", "claude-sonnet-5-6", "429 rate limit");
   const settle = handlers.agent_before_settle as (event: unknown) => { continue: boolean } | undefined;
   assert.equal(settle({ outcome: "error" })?.continue, true);
 
@@ -748,7 +748,7 @@ const routeAnth = (o: Record<string, unknown>, made = makeCtx()) => anthropic().
 test("anthropic router: each tier picks a Claude model", async () => {
   const cases: [string, string][] = [
     ["light", "claude-haiku-5-5"],
-    ["standard", "claude-sonnet-5-5"],
+    ["standard", "claude-sonnet-5-6"],
     ["heavy", "claude-opus-5-5"],
   ];
   for (const [tier, id] of cases) {
@@ -762,7 +762,7 @@ test("anthropic router: each tier picks a Claude model", async () => {
 test("anthropic router: a continuation on a model of another plan is re-picked inside its own tiers", async () => {
   const state = { tier: "standard", model: "opencode-go/kimi-k3.1-pro" };
   const r = await routeAnth({ reason: "continuation", state });
-  assert.equal(r.model.id, "claude-sonnet-5-5");
+  assert.equal(r.model.id, "claude-sonnet-5-6");
   assert.notEqual(r.state, state);
 });
 
@@ -779,19 +779,19 @@ test("anthropic router: an image turn stays on Claude, and the default vision li
   const image = [{ role: "user", content: [{ type: "image", data: "", mimeType: "image/png" }] }];
   const r = await routeAnth({ reason: "user", messages: image });
   assert.equal(r.model.provider, "claude-bridge");
-  assert.equal(r.model.id, "claude-sonnet-5-5");
+  assert.equal(r.model.id, "claude-sonnet-5-6");
 });
 
 test("anthropic router: its own tiers stay separate from router's", async () => {
   const config = join(dir, "anthropic-tiers.json");
   writeFileSync(
     config,
-    JSON.stringify({ router: { tiers: { heavy: ["opencode-go/glm-5.3"] } }, anthropic: { tiers: { heavy: ["claude-bridge/claude-sonnet-5-5"] } } }),
+    JSON.stringify({ router: { tiers: { heavy: ["opencode-go/glm-5.3"] } }, anthropic: { tiers: { heavy: ["claude-bridge/claude-sonnet-5-6"] } } }),
   );
   process.env.PI_AUTO_ROUTER_CONFIG = config;
   try {
     const made = makeCtx({ configured: ["typesafe"], probabilities: { heavy: 1 } });
-    assert.equal((await routeAnth({ reason: "user" }, made)).model.id, "claude-sonnet-5-5");
+    assert.equal((await routeAnth({ reason: "user" }, made)).model.id, "claude-sonnet-5-6");
   } finally {
     process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
   }
@@ -949,7 +949,7 @@ test("a spent monthly plan is skipped for hours, so the run continues on the oth
     config,
     JSON.stringify({
       plans: { "opencode-go": "month" },
-      router: { tiers: { standard: ["opencode-go/kimi-k3.1-pro", "claude-bridge/claude-sonnet-5-5"] } },
+      router: { tiers: { standard: ["opencode-go/kimi-k3.1-pro", "claude-bridge/claude-sonnet-5-6"] } },
     }),
   );
   process.env.PI_AUTO_ROUTER_CONFIG = config;
@@ -968,9 +968,9 @@ test("a spent monthly plan is skipped for hours, so the run continues on the oth
     });
     const spent: Record<string, number> = JSON.parse(readFileSync(process.env.PI_AUTO_ROUTER_STATE!, "utf8"));
     assert.ok(Object.entries(spent).some(([key, until]) => key.endsWith(":opencode-go") && until > 0), "the bench is written to disk");
-    assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-5");
+    assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-6");
     now += 5 * 60 * 60_000;
-    assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-5");
+    assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "claude-sonnet-5-6");
     now += 2 * 60 * 60_000;
     assert.equal((await def.route(req({ reason: "user" }), ctx)).model.id, "kimi-k3.1-pro");
   } finally {
@@ -1037,13 +1037,13 @@ test("a bench survives a Pi restart", () => {
     config,
     JSON.stringify({
       plans: { "opencode-go": "month" },
-      router: { tiers: { standard: ["opencode-go/kimi-k3.1-pro", "claude-bridge/claude-sonnet-5-5"] } },
+      router: { tiers: { standard: ["opencode-go/kimi-k3.1-pro", "claude-bridge/claude-sonnet-5-6"] } },
     }),
   );
   const state = join(dir, "restart-state.json");
   assert.equal(runProbe(config, state, "usage limit reached"), "opencode-go/kimi-k3.1-pro");
   // A restart forgets the in-memory map, so a spent monthly plan would be tried again and waste a turn.
-  assert.equal(runProbe(config, state), "claude-bridge/claude-sonnet-5-5");
+  assert.equal(runProbe(config, state), "claude-bridge/claude-sonnet-5-6");
 });
 
 test("plans: bad values are rejected with the provider named", () => {
@@ -1373,9 +1373,9 @@ test("a new user turn leaves the previous OpenAI model at the quota threshold, b
 test("the router keeps the previous model if the fallback shares the same quota", async () => {
   const config = join(dir, "quota-claude-aliases.json");
   writeFileSync(config, JSON.stringify({ router: { tiers: {
-    standard: ["anthropic/claude-sonnet-5-5", "claude-bridge/claude-sonnet-5-5"],
+    standard: ["anthropic/claude-sonnet-5-6", "claude-bridge/claude-sonnet-5-6"],
   } } }));
-  const previous = models["claude-bridge/claude-sonnet-5-5"];
+  const previous = models["claude-bridge/claude-sonnet-5-6"];
   const alias = { ...previous, provider: "anthropic" };
   const { ctx } = makeCtx();
   ctx.modelRegistry.hasConfiguredAuth = (model: typeof previous) => model.provider === previous.provider || model.provider === alias.provider;
@@ -1398,11 +1398,11 @@ test("at exactly the soft line the other plan takes the turn", async () => {
 });
 
 test("one step below the soft line keeps the configured order", async () => {
-  await withQuota(84.99, 10, async () => assert.equal(await quotaPick(), "claude-sonnet-5-5"));
+  await withQuota(84.99, 10, async () => assert.equal(await quotaPick(), "claude-sonnet-5-6"));
 });
 
 test("while both plans are healthy the configured order still decides", async () => {
-  await withQuota(40, 10, async () => assert.equal(await quotaPick(), "claude-sonnet-5-5"));
+  await withQuota(40, 10, async () => assert.equal(await quotaPick(), "claude-sonnet-5-6"));
 });
 
 test("when every plan is at its cap the turn still runs, on the plan with more room", async () => {
@@ -1417,7 +1417,7 @@ test("an unreadable plan is not pushed behind a healthy one", async () => {
   await withEnv("PI_QUOTA_AUTH", auth, async () => {
     await withFetch(0, 5, async () => {
       await refreshQuota();
-      assert.equal(await quotaPick(), "claude-sonnet-5-5");
+      assert.equal(await quotaPick(), "claude-sonnet-5-6");
     });
   });
 });
@@ -1430,4 +1430,99 @@ test("/quota reports every plan it can read", async () => {
     assert.match(notices[0], /Claude: 5h 96%/);
     assert.match(notices[0], /OpenCode Go: 5h 42%/);
   });
+});
+
+test("upgradeRefs moves each entry to the newest model of its provider and family", () => {
+  const available = [
+    "claude-bridge/claude-haiku-5-5",
+    "claude-bridge/claude-haiku-4-5-20251001",
+    "claude-bridge/claude-sonnet-5-6",
+    "claude-bridge/claude-opus-5-5",
+    "opencode-go/claude-sonnet-5-6",
+    "opencode-go/kimi-k3.1-pro",
+    "openai-codex/gpt-6.1-luna",
+    "openai-codex/gpt-6.1-terra",
+    "x/claude-sonnet-6",
+    "x/claude-sonnet-7-2026-01-01",
+    "x/gpt-oss-20b",
+    "x/gpt-oss-120b",
+    "y/deepseek-v4.1-flash",
+    "y/deepseek-v4-flash-0731",
+    "y/gemini-pro-preview-05-06",
+    "y/llama-3-70b",
+    "y/llama-3.1-70b",
+    "y/moonshot-v1-8k",
+    "y/moonshot-v1-128k",
+  ];
+  const cases: [string[], string[]][] = [
+    [["claude-bridge/claude-haiku-4-5"], ["claude-bridge/claude-haiku-5-5"]],
+    [["claude-bridge/claude-sonnet-5-5", "opencode-go/kimi-k3.1-pro"], ["claude-bridge/claude-sonnet-5-6", "opencode-go/kimi-k3.1-pro"]],
+    [["openai-codex/gpt-6-luna"], ["openai-codex/gpt-6.1-luna"]],
+    [["claude-bridge/claude-opus-5-5", "claude-bridge/claude-opus-5-5"], ["claude-bridge/claude-opus-5-5"]],
+    [["x/claude-sonnet-5-6"], ["x/claude-sonnet-6"]],
+    [["x/gpt-oss-20b"], ["x/gpt-oss-20b"]],
+    // A release date is neither a version nor a target.
+    [["y/deepseek-v4.1-flash"], ["y/deepseek-v4.1-flash"]],
+    [["y/deepseek-v4-flash-0731"], ["y/deepseek-v4.1-flash"]],
+    [["y/gemini-2.5-pro-preview"], ["y/gemini-2.5-pro-preview"]],
+    // A model size is not a version number either.
+    [["y/llama-3.1-70b"], ["y/llama-3.1-70b"]],
+    [["y/llama-3-70b"], ["y/llama-3.1-70b"]],
+    [["y/moonshot-v1-8k"], ["y/moonshot-v1-8k"]],
+    [[], []],
+  ];
+  for (const [refs, want] of cases) assert.deepEqual(upgradeRefs(refs, available), want, refs.join());
+});
+
+test("/router-upgrade rewrites only the tiers that changed and keeps the rest of the file", async () => {
+  const file = join(dir, "upgrade.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      classifiers: ["typesafe/jev-latest"],
+      router: { tiers: { light: ["claude-bridge/claude-haiku-4-5"], standard: ["claude-bridge/claude-sonnet-5-6"] }, vision: ["claude-bridge/claude-haiku-4-5"] },
+    }),
+  );
+  const link = join(dir, "upgrade-link.json");
+  symlinkSync(file, link);
+  const notices: string[] = [];
+  const asked: string[] = [];
+  let accept = false;
+  let whileAsking = () => {};
+  const ctx = {
+    ui: {
+      notify: (message: string) => notices.push(message),
+      confirm: async (_title: string, message: string) => {
+        asked.push(message);
+        whileAsking();
+        return accept;
+      },
+    },
+    modelRegistry: {
+      getAvailable: () =>
+        ["claude-bridge/claude-haiku-5-5", "claude-bridge/claude-sonnet-5-6"].map((ref) => {
+          const [provider, id] = ref.split("/");
+          return { provider, id, input: ["text"] };
+        }),
+    },
+  };
+  await withEnv("PI_AUTO_ROUTER_CONFIG", link, async () => {
+    const before = readFileSync(file, "utf8");
+    await commands["router-upgrade"].handler("", ctx);
+    assert.equal(readFileSync(file, "utf8"), before, "a declined upgrade writes nothing");
+    assert.equal(notices.at(-1), "Auto router: the config was not changed");
+    assert.match(asked[0], /router light: claude-bridge\/claude-haiku-4-5 -> claude-bridge\/claude-haiku-5-5/);
+    accept = true;
+    // An edit made while the dialog is open must survive the write.
+    whileAsking = () => writeFileSync(file, JSON.stringify({ ...JSON.parse(before), classifiers: ["typesafe/other"] }));
+    await commands["router-upgrade"].handler("", ctx);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+      classifiers: ["typesafe/other"],
+      router: { tiers: { light: ["claude-bridge/claude-haiku-5-5"], standard: ["claude-bridge/claude-sonnet-5-6"] }, vision: ["claude-bridge/claude-haiku-5-5"] },
+    });
+    assert.ok(lstatSync(link).isSymbolicLink(), "the config link survives the rewrite");
+    assert.match(notices.at(-1) ?? "", /router light: claude-bridge\/claude-haiku-4-5 -> claude-bridge\/claude-haiku-5-5/);
+    await commands["router-upgrade"].handler("", ctx);
+  });
+  assert.equal(notices.at(-1), "Auto router: every tier already uses the newest installed models");
 });

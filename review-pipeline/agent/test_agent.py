@@ -224,6 +224,9 @@ done
     def test_image_build_excludes_nested_worktrees(self):
         home = self.root / 'home'
         (home / '.agents').mkdir(parents=True)
+        (home / '.pi/agent').mkdir(parents=True)
+        for name in ('settings.json', 'auth.json', 'mcp-env.json'):
+            (home / '.pi/agent' / name).write_text('{}')
         source = self.root / 'source'
         (source / '.worktrees' / 'other').mkdir(parents=True)
         (source / '.worktrees' / 'other' / '.env').write_text('secret')
@@ -242,6 +245,19 @@ done
             names = tar.getnames()
         self.assertIn('./pi-guardrails/keep.txt', names)
         self.assertFalse(any('.worktrees' in name for name in names))
+        self.assertEqual(sorted(name for name in names if name.startswith('./pi-home/.pi/agent/')), ['./pi-home/.pi/agent/settings.json'])
+
+    def test_runner_image_is_not_built_from_a_ref_that_does_not_exist(self):
+        bin_dir = self.root / 'bin'
+        bin_dir.mkdir()
+        ssh = bin_dir / 'ssh'
+        ssh.write_text('#!/bin/bash\necho "$*" >> "$CALLS"\ncase "$*" in *"tar -x -C"*) cat > /dev/null ;; esac\n')
+        ssh.chmod(0o755)
+        calls = self.root / 'build-calls'
+        result = run(['bash', str(HERE.parent / 'k3s' / 'build_image.sh'), 'openim', str(self.origin), 'no-such-ref'],
+                     env={'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'K3S_SSH': 'fake', 'CALLS': str(calls)}, stdin=subprocess.DEVNULL)
+        self.assertEqual(result.returncode, 128, result.stdout + result.stderr)
+        self.assertNotIn('docker build', calls.read_text())
 
     def test_cleanup_removes_only_the_exact_prs_worktrees(self):
         main = self.root / 'main'

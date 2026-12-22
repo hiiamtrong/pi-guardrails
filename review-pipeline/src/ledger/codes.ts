@@ -25,16 +25,17 @@ const RULES: [(message: string, exit?: number) => boolean, Code][] = [
   [(m, e) => e === 123 || /HEAD_MOVED/.test(m), "HEAD_MOVED"],
   // Above the text rules: a killed run's message is its last log line, which can say anything.
   [(_, e) => e === 124, "K3S_TIMEOUT"],
-  [(m) => /cannot change to .*\.worktrees|không có worktree|no worktree at/.test(m), "WORKTREE_MISSING"],
+  [(m) => /cannot change to .*(\.worktrees|-pr-\d)|không có worktree|no worktree at|worktree \/.+? chưa có/.test(m), "WORKTREE_MISSING"],
   [(m) => /TLS handshake timeout|GET failed|connection reset|i\/o timeout/i.test(m), "GH_NETWORK"],
-  [(m) => /pytest_rc=VOID|NO TEST RESULT|UNCONFIRMED RESULT/.test(m), "K3S_VOID"],
+  [(m, e) => e === 126 || /run_pr_tests exit 126\)/.test(m), "TOOL_NOT_EXECUTABLE"], // above VOID, which would hide it
+  [(m) => /pytest_rc=VOID|NO TEST RESULT|UNCONFIRMED RESULT|: có VOID$/.test(m), "K3S_VOID"],
   [(m) => /(?:chạy|môi trường) quá \d+s/.test(m), "K3S_TIMEOUT"],
   [(m) => /No module named|ModuleNotFoundError/.test(m), "POD_STALE_DEPS"],
   [(m) => /Permission denied/.test(m), "TOOL_NOT_EXECUTABLE"],
   [(m) => /tools\/.*No such file or directory|No such file or directory.*tools\//.test(m), "TOOL_NOT_FOUND"],
   [(m) => /unbound variable/.test(m), "USAGE"],
   [(m) => /gate của bước này không chạy|gate 07 không chạy/.test(m), "GATE_SKIPPED"],
-  [(_, e) => e === 125, "K3S_UNAVAILABLE"],
+  [(m, e) => e === 125 || /K3S_SSH trống/.test(m), "K3S_UNAVAILABLE"],
   [(m) => /ABORT/.test(m), "GATE_ABORT"],
 ];
 

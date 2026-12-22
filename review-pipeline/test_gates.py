@@ -811,6 +811,20 @@ class LedgerHook(unittest.TestCase):
         for pair in (('--step', '00'), ('--pr', '1'), ('--component', 'gate'), ('--head', 'a' * 40), ('--message', 'ABORT: pipeline_status.sh dừng với exit 2: boom')):
             self.assertEqual(argv[argv.index(pair[0]) + 1], pair[1], pair)
 
+    def test_an_early_abort_is_recorded_here_and_the_gate_script_is_told_not_to(self):
+        self.fake('pipeline_status.sh', 'echo "${CALLER_RECORDS:-unset}" > "$ARGV_OUT.env"\necho "ABORT: worktree /x chưa có. Tạo bằng: y" >&2\nexit 2\n')
+        self.done()
+        self.assertEqual(pathlib.Path(f'{self.argv}.env').read_text().strip(), '1')
+        self.assertIn('worktree /x chưa có', self.argv.read_text())
+
+    def test_a_gate_that_broke_without_a_fail_line_is_recorded_with_its_last_log_line(self):
+        self.fake('pipeline_status.sh', 'printf "%s\\n" "gate_intake.sh: Permission denied" > "$WORK/00-intake.log"\necho "00 intake FAIL rc=126"\nexit 1\n')
+        gates(self.rv, '1').mkdir(parents=True)
+        result = self.done()
+        self.assertEqual(result.returncode, 10, result.stderr)
+        argv = self.argv.read_text().splitlines()
+        self.assertTrue(argv[argv.index('--message') + 1].endswith(': gate_intake.sh: Permission denied'), argv)
+
     def test_a_gate_that_did_not_run_is_recorded(self):
         self.fake('pipeline_status.sh', 'echo "02 impact PASS rc=0"\nexit 0\n')
         self.done('02')
@@ -845,6 +859,80 @@ class LedgerHook(unittest.TestCase):
         self.assertEqual((recorded.returncode, broken.returncode, missing.returncode), (10, 10, 10))
         self.assertEqual(broken.stdout, recorded.stdout)
         self.assertEqual(missing.stdout, recorded.stdout)
+
+
+class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
+    """A missing worktree names the command that creates it, and gate 07 says why it did not run instead of leaving no log."""
+
+    FAKE_GH = StackedBase.FAKE_GH
+    run_gate = StackedBase.run_gate
+    REASON = 'gate 07 không chạy vì draft chưa có dòng "- Trạng thái: **đã post"'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        self.calls = self.dir / 'calls.txt'
+        self.work = self.dir / 'work'
+        self.stub = self.dir / 'rv-stub'
+        self.stub.write_text(f'#!/bin/sh\nprintf "%s|" "$@" >> "{self.calls}"\necho >> "{self.calls}"\n')
+        self.stub.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def recorded(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def status_without_worktree(self, **extra):
+        handbook = self.dir / 'handbook.md'
+        handbook.write_text('x')
+        env = {'PATH': '/usr/bin:/bin', 'RV': str(self.dir), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-',
+               'RV_BIN': str(self.stub), **extra}
+        return subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)
+
+    def after(self, **extra):
+        return self.run_gate('develop', '## PR Dependencies\n- None\n', '', work=self.work, default_wt=True, status=True,
+                             extra_env={'GATES': '00 07', 'RV_BIN': str(self.stub), **extra})
+
+    def test_missing_worktree_aborts_with_the_command_to_create_it(self):
+        done = self.status_without_worktree()
+        self.assertEqual(done.returncode, 2, done.stderr)
+        wt = f'{self.dir}/.worktrees/wt-9'
+        self.assertIn(f'ABORT: worktree {wt} chưa có', done.stderr)
+        self.assertIn(f'git -C {self.dir} worktree add {wt} refs/remotes/pr/9', done.stderr)
+        self.assertIn(f'git -C {self.dir} fetch origin +pull/9/head:refs/remotes/pr/9', done.stderr)
+        [call] = self.recorded()
+        self.assertIn(f'--message|ABORT: worktree {wt} chưa có', call)
+        self.assertIn('--exit|2|', call)
+
+    def test_a_caller_that_records_the_abort_itself_gets_no_second_line(self):
+        done = self.status_without_worktree(CALLER_RECORDS='1')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(self.recorded(), [])
+
+    def test_step_07_without_the_posted_marker_fails_with_the_reason_not_no_log(self):
+        code, out = self.after(ONLY='00 07')
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r'07 +after +FAIL')
+        self.assertIn(self.REASON, (self.work / '07-after.log').read_text())
+        items = pipeline_ui.collect(self.work, {m['num']: m['st'] for m in pipeline_ui.ROW.finditer(out)})['07'] or []
+        self.assertEqual([i['st'] for i in items], ['FAIL'])
+        self.assertTrue(items[0]['msg'].startswith(self.REASON), items[0]['msg'])
+        [call] = self.recorded()
+        self.assertIn(f"--step|07|--message|{items[0]['msg']}|", call)
+
+    def test_full_status_without_ONLY_still_skips_07_quietly(self):
+        code, out = self.after()
+        self.assertNotRegex(out, r'07 +after')
+        self.assertFalse((self.work / '07-after.log').exists())
+        self.assertEqual(self.recorded(), [])
+
+    def test_a_posted_draft_still_runs_after_post(self):
+        draft = self.dir / 'posted.md'
+        draft.write_text('- Trạng thái: **đã post**\n')
+        code, out = self.after(ONLY='07', DRAFT=str(draft))
+        self.assertRegex(out, r'07 +after')
+        self.assertNotIn(self.REASON, (self.work / '07-after.log').read_text())
 
 
 class ValueOrigin(unittest.TestCase):

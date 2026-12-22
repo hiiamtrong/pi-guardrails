@@ -31,7 +31,7 @@ test("classify maps each measured error text to its code", () => {
     ["gate của bước này không chạy, không có log", undefined, "GATE_SKIPPED"],
     ["gate 07 không chạy vì draft chưa có dòng đã post", undefined, "GATE_SKIPPED"],
     ["rv_k3s exit 125", 125, "K3S_UNAVAILABLE"],
-    ["ABORT: K3S_SSH trống nên không biết chạy test ở đâu", 2, "GATE_ABORT"],
+    ["ABORT: K3S_SSH trống nên không biết chạy test ở đâu", 2, "K3S_UNAVAILABLE"],
     ["something nobody has seen before", 1, "UNCLASSIFIED"],
   ];
   for (const [message, exit, want] of cases) assert.equal(classify(message, exit), want, message);
@@ -176,6 +176,23 @@ test("import skips what the gate already recorded live, one line per event", () 
   assert.equal(importEvents(events, "r", 7, ledger), 2, "one of the two close events is the live line");
   assert.equal(importEvents(events, "r", 7, ledger), 0);
   assert.equal(readAll(ledger).length, 3);
+});
+
+test("the two messages of gate 00 and gate 07 are classified", () => {
+  const missing = "ABORT: worktree /a/.worktrees/swag-pr-7 chưa có. Tạo bằng: git -C /a worktree add";
+  assert.equal(classify(missing, 2), "WORKTREE_MISSING");
+  assert.equal(classify(`ABORT: pipeline_status.sh dừng với exit 2: ${missing}`), "WORKTREE_MISSING");
+  assert.equal(classify('gate 07 không chạy vì draft chưa có dòng "- Trạng thái: **đã post": thêm dòng đó'), "GATE_SKIPPED");
+});
+
+test("messages found in the real review history are classified", () => {
+  assert.equal(classify("runs.txt:322                 'PR files on head 842dacaa7d, 11:05': có VOID"), "K3S_VOID");
+  assert.equal(classify("fatal: cannot change to '/a/slive/swag-pr-19952': No such file or directory"), "WORKTREE_MISSING");
+});
+
+test("a tool that cannot execute is not reported as a void run", () => {
+  assert.equal(classify("pytest_rc=VOID (no rc line, run_pr_tests exit 126)", 3), "TOOL_NOT_EXECUTABLE");
+  assert.equal(classify("run_pr_tests.sh", 126), "TOOL_NOT_EXECUTABLE");
 });
 
 test("two repos keep their own events and their own PRs", () => {

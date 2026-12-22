@@ -214,16 +214,19 @@ def cmd_note(a):
 
 
 def record_infra(pr, step, items):
-    """One ledger line per infrastructure item: an ABORT, or a gate that did not run. A recorder that is missing or broken says nothing."""
+    """One ledger line per infrastructure item: an ABORT, or a gate that did not run or broke. A recorder that is missing or broken says nothing."""
     head_file = work_dir(pr) / 'head.sha'
     try:
         head = head_file.read_text().strip()
     except OSError:
         head = ''  # Missing or unreadable optional evidence must not change the gate verdict.
     for item in items:
-        if item['st'] != 'ABORT' and not item['msg'].startswith('gate của bước này không chạy'):
+        broken = item['msg'].startswith('pipeline_status.sh báo')  # red row, no FAIL line: the last log line names the cause
+        if item['st'] != 'ABORT' and not broken and not item['msg'].startswith('gate của bước này không chạy'):
             continue
         message = f"ABORT: {item['msg']}" if item['st'] == 'ABORT' else item['msg']
+        if broken and item['detail']:
+            message += f": {item['detail'][-1]}"
         argv = [os.environ.get('RV_BIN') or str(HERE / 'rv'), 'record', '--component', 'gate', '--step', step, '--pr', pr, '--message', message]
         if head:
             argv += ['--head', head]
@@ -244,7 +247,7 @@ def cmd_done(a):
         print(f'VERDICT bước {a.step} {NAMES[a.step]}: pass (không có gate máy)')
         return
     only = GATES[a.step] if a.step == '00' else f'00 {GATES[a.step]}'
-    env = dict(os.environ, ONLY=only, WORK=str(work), RV=str(repo_root()))
+    env = dict(os.environ, ONLY=only, WORK=str(work), RV=str(repo_root()), CALLER_RECORDS='1')
     r = subprocess.run([str(HERE / 'pipeline_status.sh'), a.pr], env=env, capture_output=True, text=True, timeout=900)
     rows = {m['num']: m['st'] for m in ui.ROW.finditer(r.stdout)}
     if r.returncode not in (0, 1) or not rows:

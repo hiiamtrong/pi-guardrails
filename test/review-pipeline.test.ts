@@ -248,7 +248,7 @@ test("assembleTools writes the environment next to the tools, quoted for sh, and
   const loaded = execFileSync("sh", ["-c", `. "${file}"; printf '%s|%s' "$REVIEWER" "$GATES"`], { encoding: "utf8" });
   assert.equal(loaded, "it's-me|00 02");
   const run = (script: string, ...args: string[]) =>
-    spawnSync("bash", [join(f.root, "reports", "reviews", "tools", script), ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+    spawnSync("bash", [join(f.root, "reports", "reviews", "tools", script), ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME } }); // the gates write the error ledger
   // The fake reviewer has no token, so each script stops at its first gh call; what matters is that it got that far.
   for (const script of ["gate_intake.sh", "pipeline_status.sh", "after_post.sh", "comments_seen.sh"]) {
     const out = run(script, "1", "draft.md");
@@ -1158,7 +1158,7 @@ test("run_pr_tests.sh records its ABORT when it does not know where to run the t
   assert.match(result.stderr, /K3S_SSH trống/);
   const [row, ...rest] = ledgerRows(process.env.REVIEW_PIPELINE_HOME!);
   assert.equal(rest.length, 0);
-  assert.deepEqual([row.code, row.exit, row.component, row.repo], ["GATE_ABORT", 2, "tests", "swag-server"]);
+  assert.deepEqual([row.code, row.exit, row.component, row.repo], ["K3S_UNAVAILABLE", 2, "tests", "swag-server"]);
   assert.equal(row.pr, undefined);
 });
 

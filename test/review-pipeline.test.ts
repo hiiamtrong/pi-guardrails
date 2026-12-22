@@ -188,26 +188,21 @@ test("assembleTools links the engine, lets global then project files override it
   assert.equal(readFileSync(join(tools, "impact_map.py"), "utf8"), "global");
 });
 
-test("assembleTools exposes engine scripts flat and keeps tools/v2 as a link to the same folder", () => {
+test("a project override lands flat in the assembled tools, and one left in the old tools/v2 folder is refused, not skipped", () => {
   const f = repo();
-  assert.equal(assembleTools(f.root, ruleRoots(f.root)), undefined);
-  const tools = join(f.root, "reports", "reviews", "tools");
-  const flat = readFileSync(join(tools, "pipeline_step.py"), "utf8");
-  assert.ok(flat.length > 0);
-  assert.equal(readFileSync(join(tools, "v2", "pipeline_step.py"), "utf8"), flat);
-  assert.equal(readlinkSync(join(tools, "v2")), ".");
-});
-
-test("a project override tools/check_draft_x.py lands flat in the assembled tools, also when it sits in the old tools/v2 folder", () => {
-  const f = repo();
-  mkdirSync(join(projectRulesDir(f.root), "tools", "v2"), { recursive: true });
-  writeFileSync(join(projectRulesDir(f.root), "tools", "check_draft_x.py"), "flat");
-  writeFileSync(join(projectRulesDir(f.root), "tools", "v2", "check_draft_y.py"), "legacy");
+  const overrides = join(projectRulesDir(f.root), "tools");
+  mkdirSync(overrides, { recursive: true });
+  writeFileSync(join(overrides, "check_draft_x.py"), "flat");
   assert.equal(assembleTools(f.root, ruleRoots(f.root)), undefined);
   const tools = join(f.root, "reports", "reviews", "tools");
   assert.equal(readFileSync(join(tools, "check_draft_x.py"), "utf8"), "flat");
-  assert.equal(readFileSync(join(tools, "check_draft_y.py"), "utf8"), "legacy");
-  assert.equal(readlinkSync(join(tools, "v2")), ".");
+  assert.equal(existsSync(join(tools, "v2")), false);
+
+  mkdirSync(join(overrides, "v2"));
+  writeFileSync(join(overrides, "v2", "check_draft_y.py"), "legacy");
+  const before = readlinkSync(tools);
+  assert.match(assembleTools(f.root, ruleRoots(f.root)) ?? "", /tools\/v2 không còn được dùng/);
+  assert.equal(readlinkSync(tools), before);
 });
 
 test("assembleTools replaces a link left by an older version and refuses a real folder it does not manage", () => {

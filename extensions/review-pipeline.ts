@@ -358,14 +358,12 @@ export function assembleTools(root: string, rules: string[], env: Env = {}, pr?:
 function buildTools(root: string, rules: string[], env: Env, pr: string | undefined, existing: ReturnType<typeof lstatSync> | undefined): string | undefined {
   const reviews = join(root, "reports", "reviews");
   const dir = join(reviews, "tools");
+  // Refused rather than skipped: an override left there would silently give way to the engine's own script.
+  const old = rules.map((rule) => join(rule, "tools", "v2")).find((path) => existsSync(path));
+  if (old) return `${old} không còn được dùng: chuyển file trong đó lên thư mục tools/ bên trên rồi xoá nó`;
   const built = mkdtempSync(join(reviews, ".tools-"));
   writeFileSync(join(built, MANAGED), "");
-  for (const source of [engineDir(), ...[...rules].reverse().map((rule) => join(rule, "tools"))]) {
-    overlay(source, built);
-    overlay(join(source, "v2"), built); // overrides written for the old layout land flat
-  }
-  rmSync(join(built, "v2"), { recursive: true, force: true });
-  symlinkSync(".", join(built, "v2")); // shortcut: transition link so the old tools/v2/<script> paths still run, remove in phase 4
+  for (const source of [engineDir(), ...[...rules].reverse().map((rule) => join(rule, "tools"))]) overlay(source, built);
   writeFileSync(join(built, ".pipeline-env"), Object.entries(env).map(([key, value]) => `export ${key}=${shellQuote(value)}\n`).join(""));
   const previous = existing?.isSymbolicLink() ? readlinkSync(dir) : undefined;
   // existsSync follows the link: one whose folder was deleted has nothing to compare and nothing to protect.

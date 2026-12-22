@@ -13,7 +13,8 @@ const { parsePrLink, parseBegin, readPipelineEnv, activeFor, STEP_MS, repoOf, sp
 
 const STUB = `import json, os, pathlib, sys, time
 cmd, pr = sys.argv[1], sys.argv[2]
-work = pathlib.Path(__file__).resolve().parent / "work"
+engine = pathlib.Path(__file__).resolve().parent
+work = engine.with_name(engine.name + "-work")
 work.mkdir(exist_ok=True)
 log = work / "calls.txt"
 with open(log, "a") as f:
@@ -67,7 +68,7 @@ function repo(
   const engine = mkdtempSync(join(tmpdir(), "review-engine-"));
   writeFileSync(join(engine, "pipeline_step.py"), STUB);
   process.env.REVIEW_PIPELINE_ENGINE = engine;
-  return { root, work: join(engine, "work"), engine, globalRules };
+  return { root, work: `${engine}-work`, engine, globalRules };
 }
 
 function setup(entries: { type: string; customType: string; data: unknown }[] = []) {
@@ -225,18 +226,52 @@ test("assembleTools replaces a link left by an older version and refuses a real 
   assert.equal(readFileSync(join(realTools, "impact_map.py"), "utf8"), "mine");
 });
 
-test("assembleTools swaps the tools link in one step, drops the folder it replaced, and never removes the engine", () => {
+test("assembleTools keeps the folder when a rebuild would be the same, and swaps it in one step when it differs", () => {
   const f = repo();
   const reviews = join(f.root, "reports", "reviews");
   const tools = join(reviews, "tools");
   assert.equal(assembleTools(f.root, ruleRoots(f.root), { REPO: "o/r" }), undefined);
   const first = readlinkSync(tools);
+  mkdirSync(join(f.engine, "__pycache__"));
   assert.equal(assembleTools(f.root, ruleRoots(f.root), { REPO: "o/r" }), undefined);
+  assert.equal(readlinkSync(tools), first);
+  assert.equal(assembleTools(f.root, ruleRoots(f.root), { REPO: "o/other" }), undefined);
   const second = readlinkSync(tools);
   assert.notEqual(first, second);
   assert.equal(existsSync(first), false);
   assert.deepEqual(readdirSync(reviews).filter((name) => name.startsWith(".tools-") || name.includes(".swap-")), [second.split("/").pop()]);
   assert.equal(existsSync(join(f.engine, "pipeline_step.py")), true);
+});
+
+test("assembleTools does not replace a folder another open review is using", () => {
+  const f = repo();
+  const tools = join(f.root, "reports", "reviews", "tools");
+  const env = { REPO: "o/r" };
+  const build = (pr: string, repoName = env.REPO) => assembleTools(f.root, [], { REPO: repoName }, pr);
+  assert.equal(build("1"), undefined);
+  const first = readlinkSync(tools);
+  assert.equal(build("2"), undefined, "the same build is shared");
+  assert.equal(readlinkSync(tools), first);
+
+  assert.match(build("2", "o/changed") ?? "", /đang được review #1 dùng/);
+  assert.equal(readlinkSync(tools), first);
+  assert.match(readFileSync(join(tools, ".pipeline-env"), "utf8"), /o\/r/);
+
+  const events = writeEvents(f.root, "1", ["begin", "end"]);
+  utimesSync(events, new Date(), new Date(Date.now() + 1000));
+  assert.equal(build("2", "o/changed"), undefined, "an ended review releases the folder");
+  assert.notEqual(readlinkSync(tools), first);
+});
+
+test("assembleTools ignores the claim of a dead process, and waits for no one else's build", () => {
+  const f = repo();
+  const reviews = join(f.root, "reports", "reviews");
+  assert.equal(assembleTools(f.root, [], { REPO: "o/r" }, "1"), undefined);
+  writeFileSync(join(reviews, "evidence", "1", "gates", "claim"), String(spawnSync("true").pid));
+  assert.equal(assembleTools(f.root, [], { REPO: "o/changed" }, "2"), undefined);
+
+  writeFileSync(join(reviews, ".tools.lock"), "1");
+  assert.match(assembleTools(f.root, [], { REPO: "o/r" }, "2") ?? "", /đang dựng reports\/reviews\/tools/);
 });
 
 test("assembleTools writes the environment next to the tools, quoted for sh, and a script run by hand loads it", () => {

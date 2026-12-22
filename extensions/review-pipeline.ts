@@ -270,12 +270,65 @@ function sweepStaleTools(reviews: string, keep: string): void {
   }
 }
 
+// What a build is: where every link points, and the environment file. Two builds that agree can share one folder.
+function fingerprint(dir: string, at = ""): string[] {
+  return readdirSync(join(dir, at), { withFileTypes: true }).flatMap((entry) => {
+    // Python writes __pycache__ into the engine while a review runs, which changes nothing a review reads.
+    if (entry.name === "__pycache__") return [];
+    const name = join(at, entry.name);
+    if (entry.isSymbolicLink()) return [`${name} > ${readlinkSync(join(dir, name))}`];
+    if (entry.isDirectory()) return fingerprint(dir, name);
+    return entry.name === ".pipeline-env" ? [readFileSync(join(dir, name), "utf8")] : [];
+  }).sort();
+}
+
+function alivePid(path: string): boolean {
+  let pid: number;
+  try {
+    pid = Number(readFileSync(path, "utf8"));
+  } catch {
+    return false;
+  }
+  if (!(pid > 0)) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    // EPERM means the process exists under another user, which still counts as alive.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+  return true;
+}
+
+function mtimeOr0(path: string): number {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+// Whether a review still reads the tools folder. A claim newer than the "end" event is a review being started again.
+function inUse(root: string, pr: string): boolean {
+  const gates = gatesDir(root, pr);
+  const claim = join(gates, "claim");
+  const events = join(gates, "events.jsonl");
+  if (lastState(events) === "end" && mtimeOr0(claim) <= mtimeOr0(events)) return false;
+  return alivePid(claim) || alivePid(join(gates, "owner")) || activeFor(root, pr) !== undefined;
+}
+
+function otherReviews(root: string, pr: string | undefined): string[] {
+  const evidence = join(root, "reports", "reviews", "evidence");
+  if (!existsSync(evidence)) return [];
+  return readdirSync(evidence).filter((other) => other !== pr && inUse(root, other));
+}
+
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 
 // Rules and scripts address the tools as reports/reviews/tools/: the engine, then global overrides, then project overrides, as links.
 // The folder is built beside the old one and swapped in by renaming a link, so a running review never sees it missing.
 // .pipeline-env carries the environment, so the scripts also work when the agent runs them by hand.
-export function assembleTools(root: string, rules: string[], env: Env = {}): string | undefined {
+// Every review of a checkout reads the same folder, so it is replaced only when no other review is using it.
+export function assembleTools(root: string, rules: string[], env: Env = {}, pr?: string): string | undefined {
   const reviews = join(root, "reports", "reviews");
   const dir = join(reviews, "tools");
   let existing: ReturnType<typeof lstatSync> | undefined;
@@ -287,6 +340,24 @@ export function assembleTools(root: string, rules: string[], env: Env = {}): str
   if (existing && !existing.isSymbolicLink() && !existsSync(join(dir, MANAGED)))
     return `${dir} là thư mục thật chưa do review-pipeline quản lý: chuyển nội dung sang ${join(projectRulesDir(root), "tools")} rồi chạy lại`;
   mkdirSync(reviews, { recursive: true });
+  // Held only while this synchronous build runs, so a second Pi cannot swap the folder between the check and the rename.
+  const lock = join(reviews, ".tools.lock");
+  try {
+    writeFileSync(lock, String(process.pid), { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return `Một phiên Pi khác đang dựng reports/reviews/tools, chạy lại lệnh. Nếu không còn phiên nào đang mở review thì xoá ${lock}`;
+  }
+  try {
+    return buildTools(root, rules, env, pr, existing);
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+function buildTools(root: string, rules: string[], env: Env, pr: string | undefined, existing: ReturnType<typeof lstatSync> | undefined): string | undefined {
+  const reviews = join(root, "reports", "reviews");
+  const dir = join(reviews, "tools");
   const built = mkdtempSync(join(reviews, ".tools-"));
   writeFileSync(join(built, MANAGED), "");
   for (const source of [engineDir(), ...[...rules].reverse().map((rule) => join(rule, "tools"))]) {
@@ -297,13 +368,30 @@ export function assembleTools(root: string, rules: string[], env: Env = {}): str
   symlinkSync(".", join(built, "v2")); // shortcut: transition link so the old tools/v2/<script> paths still run, remove in phase 4
   writeFileSync(join(built, ".pipeline-env"), Object.entries(env).map(([key, value]) => `export ${key}=${shellQuote(value)}\n`).join(""));
   const previous = existing?.isSymbolicLink() ? readlinkSync(dir) : undefined;
-  if (existing && !existing.isSymbolicLink()) rmSync(dir, { recursive: true }); // a real folder an older version built
-  const swap = `${dir}.swap-${process.pid}`;
-  rmSync(swap, { force: true });
-  symlinkSync(built, swap);
-  renameSync(swap, dir);
-  if (previous && dirname(previous) === reviews && basename(previous).startsWith(".tools-")) rmSync(previous, { recursive: true, force: true });
-  sweepStaleTools(reviews, basename(built));
+  // existsSync follows the link: one whose folder was deleted has nothing to compare and nothing to protect.
+  const current = existing && existsSync(dir) ? fingerprint(dir).join("\n") : undefined;
+  let kept = built;
+  if (previous && current === fingerprint(built).join("\n")) {
+    rmSync(built, { recursive: true, force: true });
+    kept = previous;
+  } else {
+    const others = current === undefined ? [] : otherReviews(root, pr);
+    if (others.length > 0) {
+      rmSync(built, { recursive: true, force: true });
+      return `reports/reviews/tools đang được review ${others.map((other) => `#${other}`).join(", ")} dùng, mà bản dựng mới khác (engine, rule hoặc pipeline.json đã đổi): xong các review đó (review_step action=end) hoặc đóng phiên Pi đang chạy chúng rồi chạy lại`;
+    }
+    if (existing && !existing.isSymbolicLink()) rmSync(dir, { recursive: true }); // a real folder an older version built
+    const swap = `${dir}.swap-${process.pid}`;
+    rmSync(swap, { force: true });
+    symlinkSync(built, swap);
+    renameSync(swap, dir);
+    if (previous && dirname(previous) === reviews && basename(previous).startsWith(".tools-")) rmSync(previous, { recursive: true, force: true });
+  }
+  if (pr) {
+    mkdirSync(gatesDir(root, pr), { recursive: true });
+    writeFileSync(join(gatesDir(root, pr), "claim"), String(process.pid));
+  }
+  sweepStaleTools(reviews, basename(kept));
   return undefined;
 }
 
@@ -421,15 +509,21 @@ function gatesDir(root: string, pr: string): string {
   return join(root, "reports", "reviews", "evidence", pr, "gates");
 }
 
-export function activeFor(root: string, pr: string): number | undefined {
-  const file = join(gatesDir(root, pr), "events.jsonl");
+// undefined for a missing, empty or half-written log.
+function lastState(events: string): string | undefined {
   try {
-    const age = Date.now() - statSync(file).mtimeMs;
-    const last = JSON.parse(readFileSync(file, "utf8").trimEnd().split("\n").pop() ?? "") as { state?: string };
-    return age < (last.state === "start" ? STEP_MS : IDLE_MS) && last.state !== "end" ? Math.round(age / 1000) : undefined;
+    return (JSON.parse(readFileSync(events, "utf8").trimEnd().split("\n").pop() ?? "") as { state?: string }).state;
   } catch {
     return undefined;
   }
+}
+
+export function activeFor(root: string, pr: string): number | undefined {
+  const file = join(gatesDir(root, pr), "events.jsonl");
+  const state = lastState(file);
+  const age = Date.now() - mtimeOr0(file);
+  if (state === undefined || state === "end") return undefined;
+  return age < (state === "start" ? STEP_MS : IDLE_MS) ? Math.round(age / 1000) : undefined;
 }
 
 export function kickoff(repo: string, reviewer: string, rules: string[], pr: string, url: string, resume?: Begin, background?: string): string {
@@ -719,12 +813,16 @@ export default function (pi: ExtensionAPI): void {
     if (!fromTool && ctx && !ctx.isIdle()) throw new Refusal("Agent đang bận, đợi xong rồi /review-pr lại", "warning");
     claimProjectRules(root);
     const env: Env = { REPO: repo, RV: root, HANDBOOK: handbook, REVIEWER: reviewer, RULES: rules.join(delimiter), ...policyEnv(policy, repo) };
-    const linkError = assembleTools(root, rules, env);
+    const linkError = assembleTools(root, rules, env, link.pr);
     if (linkError) throw new Refusal(linkError);
     const script = join(root, TOOLS, "pipeline_step.py");
     const pr = link.pr;
     const begin = await pipeline(script, ["begin", pr, "--owner", String(process.pid), ...flags.filter((flag) => flag !== "--bg")], env);
-    if (begin.code !== 0) throw new Refusal(`Không bật được UI: ${begin.err || begin.out}`);
+    if (begin.code !== 0) {
+      // A review that never began must not keep other reviews from rebuilding the folder.
+      rmSync(join(gatesDir(root, pr), "claim"), { force: true });
+      throw new Refusal(`Không bật được UI: ${begin.err || begin.out}`);
+    }
     const opened = parseBegin(begin.out);
     if (!opened) throw new Refusal(`Không đọc được đầu ra của begin: ${begin.out || "(rỗng)"}`);
     const { url, widget } = opened;

@@ -44,8 +44,17 @@ gate 00 intake "$T/gate_intake.sh" "$N" "$WT"
 gate 01 comments env ${SEEN:+SEEN=$SEEN} "$T/gate_comments.sh" "$N" "$DRAFT" "$AS_OF"
 gh api "repos/$REPO/pulls/$N" --jq .body > "$WORK/description.txt" || exit 2
 if [ -z "${DRAFT_CHECK:-}" ] && { [ -z "${GATES:-}" ] || [[ " $GATES " == *" 02 "* ]] || [[ " $GATES " == *" 04 "* ]] || [[ " $GATES " == *" 05 "* ]]; }; then
-  python3.12 "$T/scan_triggers.py" "$WT" "$BASE" "$HEAD" "$WORK/description.txt" > "$WORK/triggers.tsv" || { echo "ABORT: scan_triggers.py failed" >&2; exit 2; }
-  python3.12 "$T/scan_expected.py" "$WT" "$BASE" "$HEAD" > "$WORK/expected.tsv" || { echo "ABORT: scan_expected.py failed" >&2; exit 2; }
+  # A tools folder built before the scanners moved has no src/scan: fall back to the engine it links to.
+  S="$T/src/scan"
+  [ -d "$S" ] || S="$(node -p 'require("path").dirname(require("fs").realpathSync(process.argv[1]))' "$0")/src/scan"
+  scan() {
+    local name=$1 out=$2 run; shift 2
+    run=(node "$S/$name.ts"); [ ! -f "$T/$name.py" ] || run=(python3.12 "$T/$name.py")  # a project's own scanner wins
+    # A scanner always prints rows or NONE: a Node without import.meta.main would exit 0 having written nothing.
+    "${run[@]}" "$@" > "$out" && [ -s "$out" ] || { echo "ABORT: $name failed" >&2; exit 2; }
+  }
+  scan scan_triggers "$WORK/triggers.tsv" "$WT" "$BASE" "$HEAD" "$WORK/description.txt"
+  scan scan_expected "$WORK/expected.tsv" "$WT" "$BASE" "$HEAD"
 else
   : > "$WORK/triggers.tsv"; : > "$WORK/expected.tsv"
 fi

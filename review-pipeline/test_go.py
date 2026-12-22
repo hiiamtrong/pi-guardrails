@@ -27,7 +27,7 @@ class GoTriggersTest(unittest.TestCase):
             git(wt, 'commit', '-qm', 'base')
             (wt / path).write_text(after)
             git(wt, 'commit', '-qam', 'head')
-            r = subprocess.run([sys.executable, str(HERE / 'scan_triggers.py'), str(wt), 'HEAD~1', 'HEAD'], capture_output=True, text=True, check=True,
+            r = subprocess.run(['node', str(HERE / 'src/scan/scan_triggers.ts'), str(wt), 'HEAD~1', 'HEAD'], capture_output=True, text=True, check=True,
                                env={**os.environ, 'TRIGGERS': json.dumps(OPENIM)})
             return [line.split('\t') for line in r.stdout.splitlines()]
 

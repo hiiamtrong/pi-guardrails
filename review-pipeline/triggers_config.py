@@ -1,4 +1,5 @@
-"""The words the step 04 triggers look for, shared by scan_triggers.py and check_draft.py.
+"""The words the step 04 triggers look for, read by check_draft.py. src/scan/triggers_config.ts holds the same
+defaults for the scanners until check_draft.py is ported.
 
 The defaults name no repo and no language. A repo adds its own words under `triggers` in pipeline.json; the
 extension exports the merged object as TRIGGERS, and every key replaces the default of the same name. A
@@ -28,7 +29,7 @@ DEFAULTS = {
       | \bre-?key\b
       | \bos\.remove\b
       | \.deleted_count\b
-      | \b(?:is_deleted|deleted_at|soft_delete\w*)\s*=\s*+(?!False\b|None\b|0\b|null\b)
+      | \b(?:is_deleted|deleted_at|soft_delete\w*)\s*=(?=(?P<ws>\s*))(?P=ws)(?!False\b|None\b|0\b|null\b)
     ''',
     'rolloutPath': r'^(?:alembic/|(?:.*/)?migrations?/|db/migrate/|deploy/|charts?/|helm/|k8s/|.*/jobs/.*\.ya?ml$|.*values[^/]*\.ya?ml$|.*\.sql$)',
     'rolloutLine': r'''(?i)(create_index|createIndex|ensure_index|add_index|drop_index|CREATE\s+(UNIQUE\s+)?INDEX|ALTER\s+TABLE|\.command\(|@click\.command|add_column|drop_column|op\.execute|['"]indexes['"]\s*:|expireAfterSeconds)''',
@@ -77,7 +78,7 @@ def load(raw=None):
             sys.exit(f'ABORT: pipeline.json "triggers.{key}" must be a list of extensions without a dot')
     if not (isinstance(merged['crossByExt'], dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in merged['crossByExt'].items())):
         sys.exit('ABORT: pipeline.json "triggers.crossByExt" must map an extension (".go") to a regex')
-    ns = {k: (_compile(k, merged[k]) if merged[k] is not None else None) for k in REGEX_KEYS}
+    ns: dict[str, object] = {k: (_compile(k, merged[k]) if merged[k] is not None else None) for k in REGEX_KEYS}
     ns['crossByExt'] = {k.lstrip('.'): _compile(f'crossByExt.{k}', v) for k, v in merged['crossByExt'].items()}
     ns['sourceExt'] = set(merged['sourceExt'])
     ns['configExt'] = set(merged['configExt'])

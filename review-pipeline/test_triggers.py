@@ -39,7 +39,7 @@ def scan(before, after, path='app/x.py', triggers=None, extra=None, description=
         env = {k: v for k, v in os.environ.items() if k != 'TRIGGERS'}
         if triggers is not None:
             env['TRIGGERS'] = json.dumps(triggers)
-        args = [sys.executable, str(HERE / 'scan_triggers.py'), str(wt), 'HEAD~1', 'HEAD']
+        args = ['node', str(HERE / 'src/scan/scan_triggers.ts'), str(wt), 'HEAD~1', 'HEAD']
         if description is not None:
             desc = wt / 'description.txt'
             desc.write_text(description)
@@ -286,7 +286,7 @@ class SentryGate(unittest.TestCase):
         git(wt, 'commit', '-qm', 'head')
         head = subprocess.run(['git', '-C', str(wt), 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
         env = dict(os.environ, TRIGGERS=json.dumps({'sentry': 'token'}))
-        scanned = subprocess.run([sys.executable, str(HERE / 'scan_triggers.py'), str(wt), 'HEAD~1', 'HEAD'],
+        scanned = subprocess.run(['node', str(HERE / 'src/scan/scan_triggers.ts'), str(wt), 'HEAD~1', 'HEAD'],
                                  capture_output=True, text=True, env=env, check=True)
         triggers = self.root / 'triggers.tsv'
         triggers.write_text(scanned.stdout)

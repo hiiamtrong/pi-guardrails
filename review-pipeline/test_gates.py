@@ -2,6 +2,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
+NODE_DIR = pathlib.Path(str(shutil.which('node'))).parent
 HEAD = 'e008ae0769'
 OLD = '6cfa543ec1'
 
@@ -577,7 +579,7 @@ elif 'issues/9' in a[1]:
             (bin_dir / 'gh').chmod(0o755)
             handbook = tmp / 'handbook.md'
             handbook.write_text('x')
-            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin', 'RV': str(repo),
+            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:{NODE_DIR}:/usr/bin:/bin', 'RV': str(repo),
                    'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r',
                    'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': base, 'FAKE_BODY': body, 'FAKE_PARENT_REF': parent_ref,
                    **({'WORK': str(work)} if work else {}), **(extra_env or {})}
@@ -622,6 +624,27 @@ elif 'issues/9' in a[1]:
         self.assertEqual(code, 1, out)
         self.assertIn('CONSUMER: FAIL', out)
         self.assertNotRegex(out, r'02 +impact-map +ABORT')
+
+    def trigger_step(self, scanner):
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = pathlib.Path(tmp)
+            for item in HERE.iterdir():
+                (overlay / item.name).symlink_to(item)
+            (overlay / 'scan_triggers.py').write_text(scanner)
+            work = overlay / 'work'
+            work.mkdir()
+            code, _ = self.run_gate('develop', '## PR Dependencies\n- None\n', '', work=work, default_wt=True,
+                                    status=True, extra_env={'GATES': '04'}, script_dir=overlay)
+            rows = work / 'triggers.tsv'
+            return code, rows.read_text() if rows.exists() else ''
+
+    def test_a_project_scanner_override_in_the_tools_folder_still_runs(self):
+        _, rows = self.trigger_step('print("PROJECT_OVERRIDE")\n')
+        self.assertEqual(rows, 'PROJECT_OVERRIDE\n')
+
+    def test_a_scanner_that_exits_zero_without_output_stops_the_run(self):
+        code, _ = self.trigger_step('')
+        self.assertEqual(code, 2)
 
     def manifest_edit(self, repo):
         self.map_edit(repo)
@@ -935,6 +958,21 @@ class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
         self.assertNotIn(self.REASON, (self.work / '07-after.log').read_text())
 
 
+class ScanTs:
+    def call(self, name, *args):
+        script = ("import * as scan from './scan_triggers.ts';"
+                  "const r = await scan[process.argv[1]](...process.argv.slice(2));"
+                  "console.log(JSON.stringify(r instanceof Set ? [...r] : r));")
+        out = subprocess.run(['node', '--input-type=module', '-e', script, name, *args], cwd=HERE / 'src/scan', capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def value_origins(self, root, base, head):
+        return self.call('valueOrigins', root, base, head)
+
+    def reads(self, text):
+        return set(self.call('reads', text))
+
+
 class ValueOrigin(unittest.TestCase):
     """scan_triggers VALUE_ORIGIN and check_draft origin: a value the PR starts reading with a None/default guard must be traced to
     the code that writes it (#19308: the test built a session without a mode, activate_session always writes one)."""
@@ -943,8 +981,7 @@ class ValueOrigin(unittest.TestCase):
     def setUpClass(cls):
         sys.path.insert(0, str(HERE))
         import check_draft
-        import scan_triggers
-        cls.cd, cls.st = check_draft, scan_triggers
+        cls.cd, cls.st = check_draft, ScanTs()
 
     def repo(self, files_base, files_head):
         tmp = tempfile.TemporaryDirectory()
@@ -1088,13 +1125,6 @@ class ValueOrigin(unittest.TestCase):
         body = ''.join(f'    a{i:02} = s.attr{i:02} or 0\n' for i in range(15))
         rows = self.rows({'app/many.py': 'def f(s):\n' + body})
         self.assertEqual(len([r for r in rows if r[1].startswith('app/many.py')]), 15)
-
-    def test_a_source_with_an_invalid_escape_is_scanned_without_a_warning(self):
-        import warnings
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter('always')
-            self.st.docstring_lines('pattern = "\\.py"\n')
-        self.assertEqual(caught, [])
 
 
 class InlineGate(unittest.TestCase):
@@ -1667,7 +1697,7 @@ class NonAsciiChangedFile(unittest.TestCase):
             (bin_dir / 'gh').chmod(0o755)
             handbook = tmp / 'handbook.md'
             handbook.write_text('x')
-            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook),
+            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:{NODE_DIR}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook),
                    'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': 'develop', 'FAKE_BODY': 'Fix Link pagination',
                    'FAKE_PARENT_REF': '', 'GATES': '02', 'IMPACT_SECTIONS': '1'}
             done = subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)

@@ -1453,6 +1453,8 @@ test("upgradeRefs moves each entry to the newest model of its provider and famil
     "y/llama-3.1-70b",
     "y/moonshot-v1-8k",
     "y/moonshot-v1-128k",
+    "y/model-v2-128k",
+    "y/model-v2-129k",
   ];
   const cases: [string[], string[]][] = [
     [["claude-bridge/claude-haiku-4-5"], ["claude-bridge/claude-haiku-5-5"]],
@@ -1469,6 +1471,8 @@ test("upgradeRefs moves each entry to the newest model of its provider and famil
     [["y/llama-3.1-70b"], ["y/llama-3.1-70b"]],
     [["y/llama-3-70b"], ["y/llama-3.1-70b"]],
     [["y/moonshot-v1-8k"], ["y/moonshot-v1-8k"]],
+    [["y/model-v1-128k"], ["y/model-v2-128k"]],
+    [["y/model-v1-129k"], ["y/model-v2-129k"]],
     [[], []],
   ];
   for (const [refs, want] of cases) assert.deepEqual(upgradeRefs(refs, available), want, refs.join());

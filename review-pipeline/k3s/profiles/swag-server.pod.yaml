@@ -24,7 +24,7 @@ spec:
   containers:
     - name: postgres
       image: postgres:16-alpine
-      args: ["-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
+      args: ["-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=500"]
       env:
         - { name: POSTGRES_USER, value: swag }
         - { name: POSTGRES_PASSWORD, value: swag }
@@ -36,7 +36,17 @@ spec:
         limits: { memory: 512Mi }
     - name: mongo
       image: __MONGO_IMAGE__
-      command: ["mongod", "--replSet", "swag-test", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+      # A test run takes an uninitiated mongod: the reset of a reused pod shuts it down and it comes back empty. A crash still ends the container.
+      command: ["sh", "-c"]
+      args:
+        - |
+          trap 'kill $!; exit 0' TERM
+          while :; do
+            rm -rf /data/db/*
+            mongod --replSet swag-test --bind_ip_all --wiredTigerCacheSizeGB 0.25 \
+              --setParameter enableTestCommands=1 &
+            wait $! || exit
+          done
       volumeMounts:
         - { name: mongodata, mountPath: /data/db }
       resources:
@@ -45,7 +55,7 @@ spec:
     - name: redis
       image: redis/redis-stack-server:7.2.0-v11
       env:
-        - { name: REDIS_ARGS, value: "--protected-mode no --maxmemory 100000000 --maxmemory-policy volatile-ttl --save ''" }
+        - { name: REDIS_ARGS, value: "--protected-mode no --databases 1040 --maxmemory 100000000 --maxmemory-policy volatile-ttl --save ''" }
       resources:
         requests: { cpu: 50m, memory: 32Mi }
         limits: { memory: 384Mi }

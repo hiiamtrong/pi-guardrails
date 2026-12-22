@@ -524,6 +524,20 @@ exit 0
         self.assertEqual((local / 'reports/reviews/10.md').read_text(), 'my edit')
         self.assertFalse((local / 'reports/reviews/10-r2.md').exists())
 
+    def test_fetch_from_a_project_with_no_pipeline_json_still_makes_the_worktree(self):
+        home = self.fixture()
+        next(home.rglob('pipeline.json')).unlink()
+        local = self.root / 'review'
+        git(self.origin, 'update-ref', 'refs/pull/10/head', 'HEAD')
+        run(['git', 'clone', '-q', str(self.origin), str(local)], check=True)
+        remote = self.root / 'remote-review/reports/reviews'
+        remote.mkdir(parents=True)
+        (remote / '10.md').write_text('draft')
+        env = {**self.fake_ssh(pod_home=self.root / 'pod-home', pod_dir=remote.parent.parent, local_dir=local), 'HOME': str(home)}
+        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10'], env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((local / '.worktrees/review-pr-10').is_dir())
+
     def test_manual_review_refuses_a_pr_that_already_has_a_running_job(self):
         home = self.fixture()
         env = {**self.fake_ssh(jobs=[{'metadata': {'name': 'rv-p-10'}, 'status': {'active': 1}}]), 'HOME': str(home)}

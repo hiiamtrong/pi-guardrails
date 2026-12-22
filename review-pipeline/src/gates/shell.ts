@@ -1,0 +1,52 @@
+import { spawnSync } from "node:child_process";
+import { statSync } from "node:fs";
+
+export class Stop extends Error {
+  code: number;
+  constructor(message: string, code: number) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function main(body: (args: string[]) => number) {
+  try {
+    process.exitCode = body(process.argv.slice(2));
+  } catch (error) {
+    if (!(error instanceof Stop)) throw error;
+    console.error(error.message);
+    process.exitCode = error.code;
+  }
+}
+
+// Output without its trailing newlines, as $(...) gave the shell scripts.
+export function run(command: string, args: string[], stderr: "inherit" | "ignore" | "pipe" = "inherit") {
+  const done = spawnSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", stderr], maxBuffer: 64 * 1024 * 1024 });
+  const trim = (text: string | null) => (text ?? "").replace(/\n+$/, "");
+  return { code: done.status ?? 127, out: trim(done.stdout), err: trim(done.stderr) };
+}
+
+export function need(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Stop(`set ${name}`, 1);
+  return value;
+}
+
+export function needReview() {
+  const rv = need("RV");
+  const handbook = process.env.HANDBOOK;
+  if (!handbook || !statSync(handbook, { throwIfNoEntry: false })?.isFile()) throw new Stop("ABORT: set RV, HANDBOOK and REVIEWER (the /review-pr extension does)", 2);
+  return { rv, repo: need("REPO") };
+}
+
+// GitHub is read as the reviewer through a pinned token. Without one, gh would fall back to whatever account is active.
+export function pinReviewer(stderr: "inherit" | "ignore" = "inherit"): boolean {
+  const token = run("gh", ["auth", "token", "-h", "github.com", "-u", need("REVIEWER")], stderr);
+  if (token.code !== 0 || !token.out) return false;
+  process.env.GH_TOKEN = token.out;
+  return true;
+}
+
+export const lines = (text: string) => text.split("\n").filter(Boolean);
+export const indent = (rows: string[]) => rows.map((row) => `  ${[...row].slice(0, 150).join("")}`).join("\n");
+export const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));

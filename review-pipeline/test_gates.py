@@ -543,6 +543,8 @@ class StackedBase(unittest.TestCase):
 import os, sys
 a = sys.argv[1:]
 if a[:2] == ['auth', 'token']:
+    if os.environ.get('NO_TOKEN'):
+        sys.exit(1)
     print('token')
 elif 'pulls/9' in a[1] and '.base.ref' in ' '.join(a):
     print('open false null Sotatek-X ' + os.environ['FAKE_HEAD'] + ' ' + os.environ['FAKE_BASE'])
@@ -591,6 +593,10 @@ elif 'issues/9' in a[1]:
             args = [] if default_wt or status else [str(repo)]
             done = subprocess.run(['/bin/bash', str((script_dir or HERE) / script), '9', *args], capture_output=True, text=True, env=env)
         return done.returncode, done.stdout
+
+    def test_no_reviewer_token_aborts_instead_of_reading_as_the_active_gh_account(self):
+        code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', extra_env={'NO_TOKEN': '1'})
+        self.assertEqual((code, out), (2, 'INTAKE: ABORT no token\n'))
 
     def test_the_worktree_defaults_to_the_review_checkouts_worktrees_dir(self):
         code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True)
@@ -765,7 +771,7 @@ esac
         self.tmp.cleanup()
 
     def run_step(self, action, step_no, now_head, down=False):
-        env = {'RV': self.rv, 'PATH': f'{self.rv}/bin:/usr/bin:/bin', 'REPO': 'o/r', 'REVIEWER': 'r', 'FAKE_HEAD': now_head,
+        env = {'RV': self.rv, 'PATH': f'{self.rv}/bin:{NODE_DIR}:/usr/bin:/bin', 'REPO': 'o/r', 'REVIEWER': 'r', 'FAKE_HEAD': now_head,
                'PYTHONDONTWRITEBYTECODE': '1', **({'FAKE_GH_DOWN': '1'} if down else {})}
         return subprocess.run([sys.executable, '-I', str(HERE / 'pipeline_step.py'), action, '9', step_no], env=env, capture_output=True, text=True)
 

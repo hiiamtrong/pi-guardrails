@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import lockfile from "proper-lockfile";
@@ -70,7 +70,16 @@ type ExtensionAPI = {
     name: string,
     command: {
       description: string;
-      handler: (args: string, ctx: { ui: { notify: (message: string, type?: "info" | "warning" | "error") => void } }) => Promise<void>;
+      handler: (
+        args: string,
+        ctx: {
+          ui: {
+            notify: (message: string, type?: "info" | "warning" | "error") => void;
+            confirm: (title: string, message: string) => Promise<boolean>;
+          };
+          modelRegistry: { getAvailable: () => Model[] };
+        },
+      ) => Promise<void>;
     },
   ) => void;
   registerVirtualModel: (definition: {
@@ -86,7 +95,7 @@ const configPath = () =>
   process.env.PI_AUTO_ROUTER_CONFIG ?? join(homedir(), ".pi", "agent", "auto-router.json");
 const DEFAULT_TIERS: Record<Tier, string[]> = {
   light: ["claude-bridge/claude-haiku-5-5", "opencode-go/glm-5.3-flash"],
-  standard: ["claude-bridge/claude-sonnet-5-5", "opencode-go/kimi-k3.1-pro"],
+  standard: ["claude-bridge/claude-sonnet-5-6", "opencode-go/kimi-k3.1-pro"],
   heavy: ["claude-bridge/claude-opus-5-5", "opencode-go/glm-5.3"],
 };
 // The Anthropic-only router comes from an `anthropic` block in the config, so it never falls back to another plan.
@@ -315,6 +324,35 @@ export function loadConfig(path = configPath()): Config {
     routers,
     plans: planWindows(parsed.plans, path),
   };
+}
+
+// Numbers before b, k, m or t are model sizes (gpt-oss-20b), so they stay part of the family.
+const VERSION = /-?\d+([.-]\d+)*(?![\d.]*[bkmt](?![a-z]))/g;
+const familyOf = (id: string) => id.replace(VERSION, "");
+// -0731, -20251001, -05-06: a release date, which must not count as a version.
+const DATE = /-?\d{8}|-\d{4}(?![\da-z])|-\d{2}-\d{2}(?![\da-z])/g;
+const versionOf = (id: string) => (id.replace(DATE, "").match(VERSION)?.join(" ").match(/\d+/g) ?? []).map(Number);
+function isNewer(a: number[], b: number[]): boolean {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff) return diff > 0;
+  }
+  return false;
+}
+
+// Dated snapshots such as -20251001 are skipped, they are the same model as their alias.
+export function upgradeRefs(refs: string[], available: string[]): string[] {
+  const newest = (ref: string) => {
+    const [provider, id] = splitRef(ref);
+    return available
+      .filter((candidate) => {
+        const [candidateProvider, candidateId] = splitRef(candidate);
+        const dated = candidateId.search(DATE) >= 0;
+        return candidateProvider === provider && familyOf(candidateId) === familyOf(id) && !dated;
+      })
+      .reduce((best, candidate) => (isNewer(versionOf(splitRef(candidate)[1]), versionOf(splitRef(best)[1])) ? candidate : best), ref);
+  };
+  return [...new Set(refs.map(newest))];
 }
 
 // How long each provider's plan takes to refill; it sets how long a spent plan stays out of the rotation.
@@ -650,6 +688,49 @@ export default function (pi: ExtensionAPI) {
     handler: async (_args, ctx) => {
       const snapshot = await refreshQuota();
       ctx.ui.notify(Object.keys(snapshot).length ? reportQuota(snapshot) : "Quota credentials changed during refresh. Run /quota again.", "info");
+    },
+  });
+
+  pi.registerCommand("router-upgrade", {
+    description: "Move each router tier and vision entry to the newest installed model of the same family and provider",
+    handler: async (_args, ctx) => {
+      const path = configPath();
+      const config = loadConfig(path);
+      const available = ctx.modelRegistry.getAvailable().map((model) => `${model.provider}/${model.id}`);
+      const changes: { id: string; key: Tier | "vision"; refs: string[] }[] = [];
+      const notes: string[] = [];
+      for (const [id, plan] of config.routers) {
+        for (const key of [...TIERS, "vision"] as const) {
+          const refs = key === "vision" ? plan.vision : plan.tiers[key];
+          const moves = refs.flatMap((ref) => {
+            const [next] = upgradeRefs([ref], available);
+            return next === ref ? [] : [`${ref} -> ${next}`];
+          });
+          if (!moves.length) continue;
+          notes.push(`${id} ${key}: ${moves.join(", ")}`);
+          changes.push({ id, key, refs: upgradeRefs(refs, available) });
+        }
+      }
+      if (!notes.length) return ctx.ui.notify("Auto router: every tier already uses the newest installed models", "info");
+      // A model name does not always tell which release is newer (grok-4.20 against grok-4.7), so a person decides.
+      if (!(await ctx.ui.confirm("Upgrade the auto router models?", notes.join("\n"))))
+        return ctx.ui.notify("Auto router: the config was not changed", "info");
+      // Read after the dialog, so an edit made while it was open is kept.
+      const exists = existsSync(path);
+      const raw = (exists ? JSON.parse(readFileSync(path, "utf8")) : {}) as Record<string, { tiers?: Record<string, string[]>; vision?: string[] } | null>;
+      for (const { id, key, refs } of changes)
+        raw[id] = key === "vision" ? { ...raw[id], vision: refs } : { ...raw[id], tiers: { ...raw[id]?.tiers, [key]: refs } };
+      // A rename onto a symlink would replace the link, so write to the file it points at.
+      const target = exists ? realpathSync(path) : path;
+      // Same temp-then-rename as saveBench, so a turn never reads half a config.
+      const temp = `${target}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temp, `${JSON.stringify(raw, null, 2)}\n`, { flag: "wx" });
+        renameSync(temp, target);
+      } finally {
+        rmSync(temp, { force: true });
+      }
+      ctx.ui.notify(`Auto router upgraded, the next turn uses it:\n${notes.join("\n")}`, "info");
     },
   });
 

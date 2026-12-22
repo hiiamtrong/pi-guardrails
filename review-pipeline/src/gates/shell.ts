@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { statSync } from "node:fs";
+import { constants } from "node:os";
 
 export class Stop extends Error {
   code: number;
@@ -50,3 +51,21 @@ export function pinReviewer(stderr: "inherit" | "ignore" = "inherit", login = ne
 export const lines = (text: string) => text.split("\n").filter(Boolean);
 export const indent = (rows: string[]) => rows.map((row) => `  ${[...row].slice(0, 150).join("")}`).join("\n");
 export const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+// A script's status as the shell reported it: 127 when it could not start, 128+n when a signal ended it.
+export const statusOf = (done: { status: number | null; signal: NodeJS.Signals | null }) =>
+  done.status ?? (done.signal ? 128 + constants.signals[done.signal] : 127);
+
+// One line in the error ledger (`rv errors`). A recorder that is missing or broken never changes a verdict.
+export function record(rvBin: string, rv: string, args: string[]) {
+  spawnSync(rvBin, ["record", ...args], { stdio: "ignore", env: { ...process.env, RV: rv } });
+}
+
+export async function mainAsync(body: (args: string[]) => Promise<number>, crash = 2) {
+  try {
+    process.exitCode = await body(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Stop ? error.message : error);
+    process.exitCode = error instanceof Stop ? error.code : crash;
+  }
+}

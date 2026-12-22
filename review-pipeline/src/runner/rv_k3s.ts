@@ -1,0 +1,294 @@
+// rv_k3s.ts <k3s-dir> run <profile> <PR> <worktree> <command>. The contract is described in k3s/rv_k3s.sh.
+import { spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncOptions } from "node:child_process";
+import { createHash, randomInt } from "node:crypto";
+import { closeSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { byBytes, lines, mainAsync, record, statusOf, Stop } from "../gates/shell.ts";
+import { isMain } from "../is_main.ts";
+
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const LEDGER = [123, 124, 125];
+const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex").slice(0, 12);
+// ssh joins its arguments into one string for the node's shell, so each one is escaped for it, the way bash's printf %q does.
+const quote = (arg: string) => (arg === "" ? "''" : arg.replace(/[^A-Za-z0-9_\-./:=,@%+]/g, "\\$&"));
+const isFile = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+const isDirectory = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+
+// The hash of the files under RV_SCHEMA_DIRS, in path order: a kept pod is reused only for the same migrations.
+export function schemaHash(wt: string, entries: string[]): string {
+  const files: string[] = [];
+  const walk = (path: string) => {
+    if (isDirectory(`${wt}/${path}`)) for (const entry of readdirSync(`${wt}/${path}`, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(`${path}/${entry.name}`);
+      else if (entry.isFile()) files.push(`${path}/${entry.name}`);
+    }
+    else if (isFile(`${wt}/${path}`)) files.push(path);
+  };
+  entries.forEach(walk);
+  return sha(Buffer.concat(files.sort(byBytes).map((path) => readFileSync(`${wt}/${path}`))));
+}
+
+export async function main([here, ...argv]: string[]): Promise<number> {
+  const rvBin = process.env.RV_BIN || `${here}/../rv`;
+  const [verb, profile = "", pr = "", tree = "", command = ""] = argv;
+  // One ledger line for a run that ends 123 (head moved), 124 (timeout) or 125 (node or pod unusable).
+  const ledger = (code: number) => {
+    if (LEDGER.includes(code)) record(rvBin, process.env.RV ?? "", ["--component", "k3s", "--exit", String(code), "--pr", pr, "--message", `rv_k3s exit ${code}`]);
+  };
+  // run() sets these as it goes, so that a signal or a crash cleans up exactly what exists by then.
+  const state: { child?: ChildProcess; cleanup?: (code: number) => void } = {};
+  const finish = (code: number) => {
+    ledger(code);
+    state.cleanup?.(code);
+    state.cleanup = undefined;
+  };
+  const stop = () => {
+    state.child?.kill();
+    finish(125);
+    process.exit(125);
+  };
+  for (const signal of SIGNALS) process.on(signal, stop);
+  let code = 125;
+  try {
+    code = await run();
+  } catch (error) {
+    console.error(error instanceof Stop ? error.message : error);
+    if (error instanceof Stop) code = error.code;
+  } finally {
+    finish(code);
+    for (const signal of SIGNALS) process.off(signal, stop);
+  }
+  return code;
+
+  async function run(): Promise<number> {
+    const abort = (message: string, status = 125) => {
+      throw new Stop(message, status);
+    };
+    if (verb !== "run" || argv.length < 5) abort("usage: rv_k3s.sh run <profile> <PR> <worktree> <command>");
+    if (!/^[0-9]+$/.test(pr)) abort(`ABORT: PR phải là số, nhận được '${pr}'`);
+    if (!/^[a-z0-9-]+$/.test(profile)) abort(`ABORT: tên profile lạ '${profile}'`);
+    const target = process.env.K3S_SSH || abort('ABORT: K3S_SSH trống: đặt "k3sHost": "user@host" trong pipeline.json của dự án (host của node k3s qua Tailscale)');
+    const profiles = `${here}/profiles`;
+    if (!isFile(`${profiles}/${profile}.pod.yaml`)) abort(`ABORT: không có profile ${profile} trong ${profiles}`);
+    if (!isDirectory(tree)) abort(`ABORT: không có worktree ${tree}`);
+    const wt = realpathSync(tree);
+    // The profile is a shell file (it defines rv_build for build_image.sh), so the shell reads it.
+    const conf = spawnSync("bash", ["-c", 'set -a; . "$1" >&2; env -0', "_", `${profiles}/${profile}.conf`], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+    if (conf.status !== 0) abort(`ABORT: không đọc được ${profiles}/${profile}.conf`);
+    const env: Record<string, string> = Object.fromEntries(conf.stdout.split("\0").filter(Boolean).map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
+    const image = env.RV_IMAGE;
+    const workdir = env.RV_WORKDIR;
+    const setting = (name: string, fallback: number) => Number(env[name] || fallback);
+    const deadline = setting("RV_POD_DEADLINE", 5400);
+    const queueWait = setting("RV_QUEUE_WAIT", 1200);
+    const runTimeout = setting("RV_RUN_TIMEOUT", 1500);
+    const setupTimeout = setting("RV_SETUP_TIMEOUT", 600);
+    const poll = setting("RV_POLL", 2);
+    const pytestStores = env.RV_PYTEST_STORES === "1" ? "1" : "0";
+    // The pod's namespace, so a caller that runs in the cluster can keep its test pods out of review-env (see networkpolicy.yaml there).
+    const ns = env.RV_NS || "review-env";
+
+    const ctl = mkdtempSync(`${env.TMPDIR || tmpdir()}/rv-k3s.`);
+    const local = target === "local";
+    const [shell, ...shellArgs] = local
+      ? ["sh", "-c", 'eval "$1"', "_"]
+      : ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ControlMaster=auto", "-o", `ControlPath=${ctl}/ssh`, "-o", "ControlPersist=120", target];
+    const ssh = (line: string, options: SpawnSyncOptions = {}) => {
+      const done = spawnSync(shell, [...shellArgs, line], { encoding: "utf8", stdio: ["ignore", "ignore", "ignore"], ...options });
+      return { status: statusOf(done), out: String(done.stdout ?? "").replace(/\n+$/, "") };
+    };
+    const kubectl = (args: string[]) => `kubectl -n ${ns} ${args.map(quote).join(" ")}`;
+    const query = (args: string[]) => ssh(kubectl(args), { stdio: ["ignore", "pipe", "ignore"] }).out;
+    // A child this process can stop, on a signal or when it runs past its limit.
+    const supervised = (name: string, args: string[], options: SpawnOptions, limit?: number) =>
+      new Promise<{ status: number; killed: boolean }>((done) => {
+        const child = spawn(name, args, options);
+        state.child = child;
+        let killed = false;
+        const watch = limit === undefined ? undefined : setTimeout(() => {
+          killed = true;
+          child.kill();
+        }, limit * 1000);
+        const end = (status: number) => {
+          clearTimeout(watch);
+          done({ status, killed });
+        };
+        child.on("error", () => end(127));
+        child.on("exit", (status, signal) => end(statusOf({ status, signal })));
+      });
+
+    let pod = `rv-${profile}-${pr}-${Array.from({ length: 6 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[randomInt(36)]).join("")}`;
+    let created = false;
+    let lock = "";
+    let reuse = false;
+    let ready = false;
+    // Kept pod and lock carry this machine's name: two machines reviewing the same PR must not share a pod, and the lock is local.
+    const host = (env.RV_HOST || spawnSync("hostname", ["-s"], { encoding: "utf8" }).stdout.trim()).toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 8);
+    state.cleanup = (code) => {
+      // A kept pod outlives the run only once it is set up and the run did not show it broken: a pod left behind before its setup
+      // (the head moved while it queued) would be reused next time with empty databases.
+      if (created && (!lock || !ready || code === 124 || code === 125)) ssh(kubectl(["delete", "pod", pod, "--wait=false", "--grace-period=1"]));
+      if (lock) rmSync(lock, { force: true });
+      if (!local) spawnSync(shell, [...shellArgs, "-O", "exit"], { stdio: "ignore" });
+      rmSync(ctl, { recursive: true, force: true });
+    };
+
+    const checker = `${here}/../check_head.sh`;
+    let moved = "";
+    const headMoved = () => {
+      if (!isFile(checker)) return false;
+      // The scripts that call us may have reused REPO for a path: the environment the extension wrote next to the tools is the source of truth.
+      const done = spawnSync("bash", ["-c", '[ ! -f "$1" ] || . "$1"; exec "$2" "$3"', "_", `${here}/../.pipeline-env`, checker, pr], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
+      moved = done.stderr ?? "";
+      return done.status === 5;
+    };
+    const headCheck = () => {
+      if (!headMoved()) return;
+      abort(moved.replace(/\n$/, ""), 123);
+    };
+    headCheck();
+
+    // A side tree of the PR (swag-pr-<N>-main, -mut, -trial) keeps a pod of its own: base and head must not share databases.
+    let side = (new RegExp(`/swag-pr-${pr}-([^/]*)$`).exec(wt)?.[1] ?? "").toLowerCase().replace(/[^a-z0-9\n-]/g, "-").slice(0, 12);
+    if (side) side = `${side}-${createHash("sha256").update(`${wt}\n`).digest("hex").slice(0, 8)}`;
+    // One kept pod per tree, one run in it at a time: the lock is a link to our pid (symlink is atomic, as in run_pr_tests.sh), and a
+    // lock whose pid is gone is taken over. Two runs started in the same instant (develop and trial, step 03) must not both get the pod.
+    if (!env.RV_FRESH_POD && pr !== "0") {
+      const path = `${env.TMPDIR || "/tmp"}/rv-k3s-keep-${profile}-${pr}-${host}${side ? `-${side}` : ""}`;
+      for (let attempt = 0; attempt < 2 && !lock; attempt++) {
+        try {
+          symlinkSync(String(process.pid), path);
+          lock = path;
+        } catch {
+          try {
+            const holder = Number(readlinkSync(path));
+            if (holder > 0) process.kill(holder, 0);
+            if (holder > 0) break;
+          } catch {
+            // the holder is gone, or there is no link to read
+          }
+          rmSync(path, { force: true });
+        }
+      }
+    }
+    const schemaDirs = (env.RV_SCHEMA_DIRS ?? "").split(/\s+/).filter(Boolean);
+    let schema = schemaDirs.length ? schemaHash(wt, schemaDirs) : "-";
+    // A pytest-only setup leaves the stores empty; direct commands need the initialized environment instead.
+    if (profile === "swag-server" && pytestStores === "1") schema = sha(`${schema}-pytest`);
+
+    if (lock) {
+      pod = `rv-${profile}-${pr}-${host}${side ? `-${side}` : ""}-keep`;
+      // A pod being deleted (the last run broke it) still reports Running and Ready for a second or two: deletionTimestamp tells.
+      const [phase, isReady, born, label, ...going] = query(["get", "pod", pod, "-o", 'jsonpath={.status.phase} {.status.conditions[?(@.type=="Ready")].status} {.metadata.creationTimestamp} {.metadata.labels.rv/schema} {.metadata.deletionTimestamp}']).split("\n")[0].split(/[ \t]+/).filter(Boolean);
+      if (phase) {
+        const age = Math.floor(Date.now() / 1000) - (Math.floor(Date.parse(born ?? "") / 1000) || 0);
+        if (phase === "Running" && isReady === "True" && !going.length && label === schema && age < deadline - runTimeout - 120) {
+          reuse = true;
+        } else {
+          console.error(`k3s: pod ${pod} cũ (${phase} ${isReady ?? ""}${going.length ? ", đang xoá" : ""}, ${age}s, schema ${label || "?"}), xoá để dựng lại`);
+          ssh(kubectl(["delete", "pod", pod, "--wait=true", "--grace-period=1"]));
+        }
+      }
+    }
+
+    // A reused pod is Running and Ready as of the probe above: no sweep, no image check, no queue.
+    if (reuse) {
+      created = true; // ours to delete if this run shows it broken
+      console.error(`k3s: pod ${pod} (dùng lại), chép mã PR lên`);
+    } else {
+      // Sweep by age, never by phase alone: a finished pod of a review running right now keeps its log for an hour, and a pod whose
+      // creator died before it was scheduled (so the node's deadline never started) goes once it is older than deadline plus queue.
+      ssh("bash -s", {
+        stdio: ["pipe", "ignore", "ignore"],
+        input: `now=$(date +%s)
+kubectl -n ${ns} get pods -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.creationTimestamp} {.status.phase}{"\\n"}{end}' | while read -r name created phase; do
+  age=$((now - $(date -d "$created" +%s)))
+  case "$phase" in
+    Failed|Succeeded) [ "$age" -gt 3600 ] || continue ;;
+    *) [ "$age" -gt ${deadline + queueWait + 300} ] || continue ;;
+  esac
+  kubectl -n ${ns} delete pod "$name" --wait=false
+done
+`,
+      });
+      // The runner image is local to the node (imagePullPolicy Never), and kubelet's image GC drops unused images when the disk passes 85%: put it back from docker's copy.
+      if (!local) ssh(`k3s ctr images ls -q | grep -qx docker.io/library/${image} || { docker image inspect ${image} >/dev/null 2>&1 && docker save ${image} | k3s ctr images import - >/dev/null; }`);
+      const values: Record<string, string> = { POD: pod, PR: pr, SCHEMA: schema, REPO: profile, IMAGE: image, MONGO_IMAGE: env.RV_MONGO_IMAGE || "mongo:7.0.11", DEADLINE: String(deadline) };
+      const manifest = readFileSync(`${profiles}/${profile}.pod.yaml`, "utf8").replace(/__(POD|PR|SCHEMA|REPO|IMAGE|MONGO_IMAGE|DEADLINE)__/g, (_, key) => values[key]);
+      if (ssh(kubectl(["create", "-f", "-"]), { input: manifest, stdio: ["pipe", "ignore", "inherit"] }).status !== 0) abort("ABORT: không tạo được pod trên k3s (kubectl create lỗi)");
+      created = true;
+
+      // Queue: Pending is the normal wait for room on the node; a pod that cannot start for another reason is reported at once.
+      console.error(`k3s: pod ${pod}, đợi node có chỗ`);
+      let waited = 0;
+      for (let noted = false; ; ) {
+        const phase = query(["get", "pod", pod, "-o", 'jsonpath={.status.phase} {.status.conditions[?(@.type=="Ready")].status} W:{.status.containerStatuses[*].state.waiting.reason} T:{.status.containerStatuses[*].state.terminated.reason}']);
+        if (phase.startsWith("Running True")) break;
+        if (/^(Failed|Succeeded)/.test(phase)) abort(`ABORT: pod ${pod} dừng khi chưa chạy: ${query(["get", "pod", pod, "-o", "jsonpath={.status.reason} {.status.message}"])}`);
+        if (/T:[\s\S]*[A-Za-z]/.test(phase)) {
+          console.error(`ABORT: một container của pod ${pod} đã dừng trước khi test chạy (${phase}):`);
+          for (const name of query(["get", "pod", pod, "-o", "jsonpath={range .status.containerStatuses[?(@.state.terminated)]}{.name} {end}"]).split(/\s+/).filter(Boolean)) {
+            console.error(`--- ${name}`);
+            const log = ssh(`${kubectl(["logs", pod, "-c", name, "--tail=15"])} 2>&1`, { stdio: ["ignore", "pipe", "pipe"] });
+            console.error(log.out);
+          }
+          return 125;
+        }
+        if (/ErrImageNeverPull|InvalidImageName|CreateContainerConfigError/.test(phase)) abort(`ABORT: pod ${pod} không khởi động được (${phase}): image ${image} chưa có trên node, chạy k3s/build_image.sh ${profile}`);
+        if (waited >= queueWait) abort(`ABORT: đợi quá ${queueWait}s mà node vẫn chưa có chỗ cho pod ${pod}`);
+        if (waited > 0 && waited % setting("RV_HEAD_CHECK", 60) === 0) headCheck();
+        if (!noted && waited >= 20) {
+          noted = true;
+          console.error(`k3s: vẫn đợi chỗ (${phase}), thời gian đợi không tính vào hạn chạy test`);
+        }
+        await delay(poll * 1000);
+        waited += poll;
+      }
+      console.error(`k3s: pod sẵn sàng sau ${waited}s, chép mã PR lên`);
+    }
+
+    // The whole worktree goes up (the image only holds the dependencies); COPYFILE_DISABLE keeps macOS ._ files out.
+    // The image holds the tree it was built from and a kept pod the last tree: everything but the dependencies goes before this tree
+    // lands, so a file this tree does not have (a module the PR deleted, a migration only the base has) is not there to import or apply.
+    const unpack = `sh -c 'cd ${workdir} && find . -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} + && tar -xz -o -C ${workdir}'`;
+    // gzip: the link to the node is a relay at about 170 KB/s, so the raw 28 MB tree took minutes; gzip brings it to about 6.6 MB.
+    const excluded = ["./.git", "./.venv", "./reports", "./node_modules", "__pycache__", ".pytest_cache"].map((path) => `--exclude=${path}`).join(" ");
+    const shipped = await supervised("sh", ["-c", `tree=$1; shift; tar -C "$tree" -cz --no-xattrs ${excluded} . | "$@"`, "sh", wt, shell, ...shellArgs, `kubectl -n ${ns} exec -i ${pod} -c runner -- ${unpack}`],
+      { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    if (shipped.status !== 0) abort(`ABORT: không chép được mã PR vào pod ${pod}`);
+
+    const piped = async (inputFile: string, output: number | "inherit", line: string, limit: number) => {
+      const input = openSync(inputFile, "r");
+      try {
+        return await supervised(shell, [...shellArgs, line], { stdio: [input, output, output] }, limit);
+      } finally {
+        closeSync(input);
+      }
+    };
+    if (!reuse) {
+      const log = openSync(`${ctl}/setup.out`, "w");
+      const setup = await piped(`${profiles}/${profile}.setup.sh`, log, `kubectl -n ${ns} exec -i ${pod} -c runner -- sh -s -- ${pytestStores}`, setupTimeout);
+      closeSync(log);
+      const tail = (count: number) => console.error(lines(readFileSync(`${ctl}/setup.out`, "utf8")).slice(-count).join("\n"));
+      if (setup.killed) {
+        tail(20);
+        abort(`ABORT: dựng môi trường quá ${setupTimeout}s`, 124);
+      }
+      if (setup.status !== 0) {
+        tail(30);
+        abort(`ABORT: dựng môi trường lỗi (exit ${setup.status})`);
+      }
+    }
+
+    ready = true;
+    // The run: from here the clock counts.
+    writeFileSync(`${ctl}/run.sh`, `[ ! -f /tmp/rv.env ] || . /tmp/rv.env\ncd ${workdir}\nexec 2>&1\n${reuse ? (env.RV_REUSE_PREP ?? "") : ""}${command}\n`);
+    console.error(`k3s: chạy test (hạn ${runTimeout}s)`);
+    const test = await piped(`${ctl}/run.sh`, "inherit", `kubectl -n ${ns} exec -i ${pod} -c runner -- sh -s`, runTimeout);
+    if (test.killed) abort(`ABORT: test chạy quá ${runTimeout}s (không tính thời gian xếp hàng), đã xoá pod ${pod}`, 124);
+    return test.status;
+  }
+}
+
+if (isMain(import.meta)) await mainAsync(main, 125);

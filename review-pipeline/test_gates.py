@@ -156,8 +156,7 @@ exit 0
         self.assertIn('pytest_rc=VOID', rows[0])
 
     def test_a_setup_failure_the_shared_runner_recorded_is_counted_once_with_its_pr(self):
-        self.fake.write_text((HERE / 'run_pr_tests.sh').read_text())
-        self.fake.chmod(0o755)
+        self.fake.symlink_to(HERE / 'run_pr_tests.sh')  # linked, as the extension deploys it
         worktree = self.rv / '.worktrees' / 'swag-pr-7'
         worktree.mkdir(parents=True)
         rows = self.rows_after(str(worktree), REVIEW_ENV='local')
@@ -174,7 +173,7 @@ class PrTestsK3sGuard(unittest.TestCase):
         (tools / 'k3s').mkdir(parents=True)
         # run_pr_tests.sh resolves REPO from its own location (T/../../..), so the temp root only becomes
         # the repo when the script sits in the deployed reports/reviews/tools layout.
-        (tools / 'run_pr_tests.sh').write_text((HERE / 'run_pr_tests.sh').read_text())
+        (tools / 'run_pr_tests.sh').symlink_to(HERE / 'run_pr_tests.sh')  # linked, as the extension deploys it
         self.stub = tools / 'k3s' / 'rv_k3s.sh'
         self.wt = self.root / 'wt'
         self.wt.mkdir()

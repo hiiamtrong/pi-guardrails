@@ -1222,7 +1222,7 @@ test("run_pr_tests.sh reads the PR number from the head and the side worktree na
   const rv = mkdtempSync(join(tmpdir(), "rv-prn-"));
   const tools = join(rv, "reports", "reviews", "tools");
   mkdirSync(join(tools, "k3s"), { recursive: true });
-  writeFileSync(join(tools, "run_pr_tests.sh"), readFileSync(engineFile("run_pr_tests.sh")));
+  symlinkSync(engineFile("run_pr_tests.sh"), join(tools, "run_pr_tests.sh"));
   writeFileSync(join(tools, "k3s", "rv_k3s.sh"), `#!/bin/sh\necho "R0::pytest_rc=$3"\n`, { mode: 0o755 });
   for (const [name, pr] of [["swag-pr-19372", "19372"], ["swag-pr-19372-main", "19372"], ["swag-pr-19372-trial2", "19372"], ["develop-2", "0"]]) {
     const wt = join(rv, ".worktrees", name);
@@ -1236,7 +1236,7 @@ test("run_pr_tests.sh records a k3s failure once, with the checkout for the per-
   const rv = mkdtempSync(join(tmpdir(), "rv-k3s-once-"));
   const tools = join(rv, "reports", "reviews", "tools");
   mkdirSync(join(tools, "k3s"), { recursive: true });
-  writeFileSync(join(tools, "run_pr_tests.sh"), readFileSync(engineFile("run_pr_tests.sh")));
+  symlinkSync(engineFile("run_pr_tests.sh"), join(tools, "run_pr_tests.sh"));
   writeFileSync(join(tools, "k3s", "rv_k3s.sh"), `#!/bin/sh\n"$RV_BIN" record --component k3s\nexit 124\n`, { mode: 0o755 });
   const calls = join(rv, "calls.txt");
   writeFileSync(join(rv, "rv-stub"), `#!/bin/sh\necho "$RV $@" >> ${calls}\n`, { mode: 0o755 });

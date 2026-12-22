@@ -1838,5 +1838,12 @@ class NonAsciiChangedFile(unittest.TestCase):
         self.assertRegex(done.stdout, r'02 +impact-map +PASS')
 
 
+class Launchers(unittest.TestCase):
+    def test_importing_a_launcher_does_not_start_node(self):
+        code = 'import sys; sys.path.insert(0, sys.argv[1]); import pipeline_step, pipeline_ui; print("still python")'
+        r = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(pathlib.Path(__file__).resolve().parent)], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, 'still python\n'), r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

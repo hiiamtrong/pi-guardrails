@@ -12,6 +12,7 @@ import { Stop } from "./gates/shell.ts";
 const GATES: Record<string, string> = { "00": "00", "01": "01", "02": "02", "03": "03", "04": "05", "05": "05", "06": "06", "07": "07" };
 const RED_GATE = 10;
 const HEAD_MOVED = 5;
+const LOCK_WAIT_MS = 30_000;
 const MARK: Record<string, string> = { pass: "✔", fail: "✘", manual: "☝", running: "▶", wait: "·" };
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..");
 const UI_SRC = join(dirname(fileURLToPath(import.meta.url)), "pipeline_ui.ts");
@@ -76,14 +77,38 @@ export function alive(pid: number) {
   return true;
 }
 
-// Python's fcntl.flock is not in Node. A lock file made with link() appears whole or not at all, so a reader never
-// sees an empty holder, and a lock whose pid is gone is taken over.
+// Only the process that makes the marker may remove this holder's lock: two that both saw it dead would otherwise
+// remove each other's new one.
+// shortcut: a process killed while it holds the marker leaves it, and begin then stops after 30s naming the file.
+// Expire markers by age if that ever happens.
+function removeStale(lock: string, mine: string, holder: number) {
+  const marker = `${lock}.takeover-${holder}`;
+  try {
+    linkSync(mine, marker);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
+  }
+  try {
+    // Read again: the lock may have changed hands since the holder was seen dead.
+    // Object.is, so that a lock holding no number (NaN) is removed too.
+    if (Object.is(Number(readOr(lock)), holder)) rmSync(lock, { force: true });
+  } finally {
+    rmSync(marker, { force: true });
+  }
+  return true;
+}
+
+// Python's fcntl.flock is not in Node. A lock file made with link() holds its pid from the start. An empty one was
+// left by the Python runner, which never removed it, so it has no holder.
 async function locked<T>(work: string, body: () => Promise<T>): Promise<T> {
   mkdirSync(work, { recursive: true });
   const lock = join(work, "begin.lock");
   const mine = join(work, `begin.lock.${process.pid}.tmp`);
   writeFileSync(mine, String(process.pid));
   let acquired = false;
+  // A dead holder's pid can be reused by an unrelated process, so the wait has an end.
+  const deadline = Date.now() + LOCK_WAIT_MS;
   try {
     while (!acquired) {
       try {
@@ -97,8 +122,10 @@ async function locked<T>(work: string, body: () => Promise<T>): Promise<T> {
         } catch {
           continue; // released between the link and the read
         }
-        if (alive(holder)) await sleep(50);
-        else rmSync(lock, { force: true });
+        if (holder > 0 && alive(holder)) await sleep(50);
+        else if (!removeStale(lock, mine, holder)) await sleep(50);
+        else continue;
+        if (Date.now() > deadline) throw new Stop(`ABORT: ${lock} bị giữ quá 30 giây (pid ${holder}). Xoá file đó và ${lock}.takeover-* nếu không còn review nào đang mở.`, 1);
       }
     }
     return await body();
@@ -189,7 +216,7 @@ function checkStep(step: string) {
   if (!Object.hasOwn(NAME, step)) throw new Stop(`ABORT: bước '${step}' không có, dùng một trong ${Object.keys(NAME).join(" ")}`, 1);
 }
 
-// A review started before check_head.sh existed still has an older tools folder: the head check is a plain launcher.
+// Stops a step that would run on an older head than GitHub has now. Step 00 is how a review takes the new one.
 function headGuard(pr: string, step: string, work: string) {
   if (step === "00") return;
   const r = spawnSync(join(tools, "check_head.sh"), [pr], { env: { ...process.env, WORK: work }, encoding: "utf8", timeout: 60_000 });
@@ -329,10 +356,12 @@ const COMMANDS: Record<string, string[]> = { begin: ["pr"], start: ["pr", "step"
 function parseCli(argv: string[]): Args {
   const [cmd, ...rest] = argv;
   if (!cmd || !Object.hasOwn(COMMANDS, cmd)) throw new Stop(`usage: pipeline_step.py {${Object.keys(COMMANDS).join(",")}} ...`, 2);
+  // parseArgs refuses a separate value that starts with "-", which argparse took: notes are often written as list items.
+  const args = rest.reduce<string[]>((all, arg) => (all.at(-1) === "--msg" ? [...all.slice(0, -1), `--msg=${arg}`] : [...all, arg]), []);
   let parsed;
   try {
     parsed = parseArgs({
-      args: rest,
+      args,
       allowPositionals: true,
       options: { msg: { type: "string" }, "no-open": { type: "boolean" }, restart: { type: "boolean" }, takeover: { type: "boolean" }, owner: { type: "string" } },
     });

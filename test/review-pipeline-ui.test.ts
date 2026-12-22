@@ -7,7 +7,8 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import type { AddressInfo } from "node:net";
-import { bannerOf, bind, group, model, parse, type Item } from "../review-pipeline/src/pipeline_ui.ts";
+import { Stop } from "../review-pipeline/src/gates/shell.ts";
+import { bannerOf, bind, group, main, model, parse, readEvents, render, statusOf, type Item } from "../review-pipeline/src/pipeline_ui.ts";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "review-pipeline", "src", "pipeline_ui.ts");
 
@@ -101,4 +102,36 @@ test("the page answers only to the host names it serves itself", async (t) => {
     });
   assert.equal(await status(`127.0.0.1:${port}`), 200);
   assert.equal(await status("evil.example"), 403);
+});
+
+test("a missing log is a step not reached, an empty one has nothing to report", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ui-empty-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "empty.log");
+  writeFileSync(path, "");
+  assert.equal(parse(join(dir, "missing.log")), null);
+  assert.equal(statusOf(null), "wait");
+  assert.deepEqual(readEvents(join(dir, "missing.log")), []);
+  assert.deepEqual(parse(path), []);
+  assert.deepEqual(readEvents(path), []);
+  assert.deepEqual(group([]), []);
+  assert.match(render("5", [], 0), /Chưa có review nào chạy/);
+});
+
+test("a half-written event is skipped and a log line in no known shape is kept as information", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ui-bad-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const events = join(dir, "events.jsonl");
+  writeFileSync(events, '{"ts":1,"step":"00","state":"start"}\n{"ts":2,"ste');
+  assert.deepEqual(readEvents(events), [{ ts: 1, step: "00", state: "start" }]);
+  const log = join(dir, "00-intake.log");
+  writeFileSync(log, "Traceback (most recent call last):\nPASSED: not a status\n");
+  assert.deepEqual(parse(log)!.map((i) => [i.st, i.msg]), [["INFO", "Traceback (most recent call last):"], ["INFO", "PASSED: not a status"]]);
+});
+
+test("a bad command line is refused with exit 2", async () => {
+  const refused = (message: RegExp) => (e: unknown) => e instanceof Stop && e.code === 2 && message.test(e.message);
+  await assert.rejects(main([]), refused(/^usage: pipeline_ui\.ts/));
+  await assert.rejects(main(["5"]), refused(/^usage:/));
+  await assert.rejects(main(["5", "--nope"]), refused(/^pipeline_ui: Unknown option '--nope'/));
 });

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { main, widgetLines } from "../review-pipeline/src/pipeline_step.ts";
 import { NAME, type Item } from "../review-pipeline/src/pipeline_ui.ts";
@@ -12,6 +12,35 @@ const DEAD_PID = 2147483646;
 
 const item = (st: Item["st"]): Item => ({ st, name: "", msg: "", detail: [] });
 
+// Runs a promise that waits on timers under mocked time, so a 10 or 30 second wait costs nothing. Capped, so a
+// loop that never ends fails the test instead of hanging the file.
+async function drive<T>(t: TestContext, start: () => Promise<T>): Promise<T> {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  let settled = false;
+  const done = start().finally(() => {
+    settled = true;
+  });
+  done.catch(() => {});
+  for (let i = 0; !settled; i++) {
+    if (i > 2000) throw new Error("still waiting after 200 mocked seconds");
+    await new Promise((ok) => setImmediate(ok));
+    t.mock.timers.tick(100);
+  }
+  return done;
+}
+
+const refused = (code: number, message: RegExp) => (e: unknown) => e instanceof Stop && e.code === code && message.test(e.message);
+
+// The UI child inherits the environment, which is how a test makes it die or hang.
+function preload(t: TestContext, path: string) {
+  const saved = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = `--require ${path}`;
+  t.after(() => {
+    if (saved === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = saved;
+  });
+}
+
 // main() reads RV and RULES from the environment, so every test points them at its own checkout.
 function checkout(t: TestContext) {
   const rv = mkdtempSync(join(tmpdir(), "step-rv-"));
@@ -20,13 +49,23 @@ function checkout(t: TestContext) {
   const saved = { RV: process.env.RV, GATES: process.env.GATES };
   process.env.RV = rv;
   delete process.env.GATES;
+  const work = join(rv, "reports", "reviews", "evidence", PR, "gates");
   t.after(() => {
+    // A test that fails before its own stop must not leave a UI server behind.
+    const pid = existsSync(join(work, "ui.pid")) ? Number(readFileSync(join(work, "ui.pid"), "utf8")) : 0;
+    if (pid > 0) {
+      try {
+        process.kill(pid);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
     process.env.RV = saved.RV;
     if (saved.GATES === undefined) delete process.env.GATES;
     else process.env.GATES = saved.GATES;
     rmSync(rv, { recursive: true, force: true });
   });
-  return { rv, tools, work: join(rv, "reports", "reviews", "evidence", PR, "gates") };
+  return { rv, tools, work };
 }
 
 function script(path: string, body: string) {
@@ -126,4 +165,142 @@ test("the begin-only flags are refused on the other commands with exit 2", async
 test("an owner that is not a number is refused with exit 2", async (t) => {
   const { tools } = checkout(t);
   await assert.rejects(run(t, [tools, "begin", PR, "--owner", "pi"]), (e: unknown) => e instanceof Stop && e.code === 2);
+});
+
+// Empty, missing and repeated input.
+
+test("an empty lock file, which the Python runner left behind, does not block begin", async (t) => {
+  const { tools, work } = checkout(t);
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, "begin.lock"), "");
+  const { code } = await run(t, [tools, "begin", PR, "--no-open"]);
+  assert.equal(code, 0);
+  assert.equal(existsSync(join(work, "begin.lock")), false);
+  await main([tools, "stop", PR]);
+});
+
+test("a lock file that holds no number is removed", async (t) => {
+  const { tools, work } = checkout(t);
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, "begin.lock"), "abc");
+  assert.equal((await run(t, [tools, "begin", PR, "--no-open"])).code, 0);
+  await run(t, [tools, "stop", PR]);
+});
+
+test("empty owner, pid, port and events files read as a fresh review with no owner", async (t) => {
+  const { tools, work } = checkout(t);
+  mkdirSync(work, { recursive: true });
+  for (const name of ["owner", "ui.pid", "ui.port", "events.jsonl"]) writeFileSync(join(work, name), "");
+  const { out } = await run(t, [tools, "begin", PR, "--no-open"]);
+  assert.equal(JSON.parse(out[0]!).resumed, false);
+  assert.equal(readFileSync(join(work, "owner"), "utf8"), "", "no --owner, so the file is left alone");
+  await run(t, [tools, "stop", PR]);
+});
+
+test("an empty GATES list runs the gate like no list at all", async (t) => {
+  const { tools } = checkout(t);
+  process.env.GATES = "";
+  script(join(tools, "check_head.sh"), "exit 0");
+  script(join(tools, "pipeline_status.sh"), "exit 0");
+  assert.equal((await run(t, [tools, "done", PR, "03"])).code, 10);
+});
+
+test("a step started again drops the notes and verdict of the first run", () => {
+  const lines = widgetLines(PR, [
+    { ts: 1, step: "03", state: "start", msg: "" },
+    { ts: 2, step: "03", state: "done", msg: "", verdict: "fail", items: [item("FAIL")] },
+    { ts: 3, step: "03", state: "start", msg: "" },
+  ], 10);
+  assert.ok(lines.includes(`▶ 03 ${NAME["03"]} ({{since:3}})`));
+});
+
+test("a step guide in two rule folders is printed from the first one only", async (t) => {
+  const { rv, tools } = checkout(t);
+  script(join(tools, "check_head.sh"), "exit 0");
+  const roots = ["mine", "engine"].map((name) => {
+    mkdirSync(join(rv, name, "steps"), { recursive: true });
+    writeFileSync(join(rv, name, "steps", "01-comments.md"), `guide of ${name}`);
+    return join(rv, name);
+  });
+  const saved = process.env.RULES;
+  process.env.RULES = roots.join(delimiter);
+  t.after(() => {
+    if (saved === undefined) delete process.env.RULES;
+    else process.env.RULES = saved;
+  });
+  const { out } = await run(t, [tools, "start", PR, "01"]);
+  assert.equal(out[0], "guide of mine");
+  assert.ok(!out.join("\n").includes("guide of engine"));
+});
+
+test("stop twice reports that no server is running", async (t) => {
+  const { tools } = checkout(t);
+  await run(t, [tools, "begin", PR, "--no-open"]);
+  await run(t, [tools, "stop", PR]);
+  assert.equal((await run(t, [tools, "stop", PR])).out.at(-1), "không có UI đang chạy");
+});
+
+// Error paths.
+
+test("without RV the runner says who sets it", async (t) => {
+  const { tools } = checkout(t);
+  delete process.env.RV;
+  await assert.rejects(main([tools, "end", PR]), refused(1, /set RV to the review checkout/));
+});
+
+test("an unknown command prints the usage and a missing step names what is needed", async (t) => {
+  const { tools } = checkout(t);
+  await assert.rejects(main([tools, "bogus", PR]), refused(2, /^usage: pipeline_step\.py \{begin,/));
+  await assert.rejects(main([tools]), refused(2, /^usage:/));
+  await assert.rejects(main([tools, "start", PR]), refused(2, /start: cần pr step/));
+  await assert.rejects(main([tools, "begin", PR, "--nope"]), refused(2, /begin: Unknown option '--nope'/));
+});
+
+test("a note that starts with a dash is taken as the note, not as a flag", async (t) => {
+  const { tools, work } = checkout(t);
+  await run(t, [tools, "note", PR, "03", "--msg", "- 3 test xong"]);
+  const events = readFileSync(join(work, "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(events.at(-1).msg, "- 3 test xong");
+});
+
+test("a review owned by another live pi is refused until --takeover", async (t) => {
+  const { tools, work } = checkout(t);
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, "owner"), String(process.pid));
+  const argv = [tools, "begin", PR, "--no-open", "--owner", "424242"];
+  await assert.rejects(main(argv), refused(3, /đang chạy ở tiến trình pi/));
+  assert.equal(existsSync(join(work, "events.jsonl")), false);
+  await run(t, [...argv, "--takeover"]);
+  assert.equal(readFileSync(join(work, "owner"), "utf8"), "424242");
+  await run(t, [tools, "stop", PR]);
+});
+
+test("a UI server that dies at start is reported with its log", async (t) => {
+  const { tools, rv } = checkout(t);
+  preload(t, join(rv, "no-such-preload.cjs"));
+  await assert.rejects(main([tools, "begin", PR, "--no-open"]), refused(1, /UI thoát ngay \(mã 1\), xem .*ui\.log/));
+});
+
+test("a UI server that never listens is given up after ten seconds", async (t) => {
+  const { tools, rv } = checkout(t);
+  writeFileSync(join(rv, "hang.cjs"), "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000); process.exit(0);");
+  preload(t, join(rv, "hang.cjs"));
+  await assert.rejects(drive(t, () => main([tools, "begin", PR, "--no-open"])), refused(1, /UI không lên sau 10 giây/));
+});
+
+test("a lock held by a live process is waited for, then reported instead of waiting for ever", async (t) => {
+  const { tools, work } = checkout(t);
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, "begin.lock"), String(process.pid));
+  await assert.rejects(drive(t, () => main([tools, "begin", PR, "--no-open"])), refused(1, /begin\.lock.*30 giây/));
+  assert.equal(readFileSync(join(work, "begin.lock"), "utf8"), String(process.pid));
+});
+
+test("a stale lock that another process is taking over is left to it", async (t) => {
+  const { tools, work } = checkout(t);
+  mkdirSync(work, { recursive: true });
+  writeFileSync(join(work, "begin.lock"), String(DEAD_PID));
+  writeFileSync(join(work, `begin.lock.takeover-${DEAD_PID}`), "1");
+  await assert.rejects(drive(t, () => main([tools, "begin", PR, "--no-open"])), refused(1, /30 giây/));
+  assert.equal(existsSync(join(work, "begin.lock")), true);
 });

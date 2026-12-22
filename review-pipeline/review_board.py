@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """review_board.py [--repo OWNER/NAME] [--reviewer LOGIN] [--author-pattern REGEX] [--no-color] [--json]
 
 One terminal screen for "which PR needs me next": every open PR the reviewer has reviewed or was asked to review,

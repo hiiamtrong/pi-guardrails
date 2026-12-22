@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """Dump every sheet of an .xlsx as JSON: {sheet: [[row_number, {column: value}], ...]}.
 
 Usage: python3.12 reports/reviews/tools/xlsx_rows.py <file.xlsx> > rows.json

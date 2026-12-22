@@ -20,6 +20,11 @@
 # Exit: the command's own status, or 123 the PR head moved while we waited, 124 a timeout, 125 the node or the pod could not be used.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
+RV_BIN=${RV_BIN:-$HERE/../rv}
+# One ledger line for a run that ends 123 (head moved), 124 (timeout) or 125 (node or pod unusable), also when it stops before cleanup is armed.
+# A missing or broken recorder never changes the exit code.
+ledger_exit() { case "$1" in 123|124|125) RV="${RV:-}" "$RV_BIN" record --component k3s --exit "$1" --pr "${PR:-}" --message "rv_k3s exit $1" >/dev/null 2>&1 || true ;; esac; }
+trap 'ledger_exit $?' EXIT
 # The pod's namespace, so a caller that runs in the cluster can keep its test pods out of review-env (the review agent does: see networkpolicy.yaml there).
 NS=${RV_NS:-review-env}
 [ "${1:-}" = run ] && [ $# -ge 5 ] || { echo "usage: rv_k3s.sh run <profile> <PR> <worktree> <command>" >&2; exit 125; }
@@ -50,6 +55,7 @@ READY=
 HOST=$(printf %s "${RV_HOST:-$(hostname -s 2>/dev/null)}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9' - | cut -c1-8)
 cleanup() {
   local rc=$?
+  ledger_exit "$rc"
   [ -z "${WATCH_PIDS:-}" ] || kill $WATCH_PIDS 2>/dev/null
   # A kept pod outlives the run only once it is set up and the run did not show it broken: a pod left behind before its setup
   # (the head moved while it queued) would be reused next time with empty databases.
@@ -77,7 +83,7 @@ limited() {
 }
 
 head_moved() {
-  local checker="$HERE/../v2/check_head.sh"
+  local checker="$HERE/../check_head.sh"
   [ -x "$checker" ] || return 1
   # The scripts that call us may have reused REPO for a path: the environment the extension wrote next to the tools is the source of truth.
   ( [ ! -f "$HERE/../.pipeline-env" ] || . "$HERE/../.pipeline-env"; exec "$checker" "$PR" ) >/dev/null 2>"$CTL/head"; [ $? -eq 5 ]

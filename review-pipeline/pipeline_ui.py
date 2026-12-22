@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 import argparse
 import html
 import json
@@ -293,7 +294,7 @@ def serve(pr, work, port):
             self.end_headers()
             self.wfile.write(data)
 
-        def log_message(self, *args):
+        def log_message(self, format, *args):
             pass
 
     server = bind(Handler, port)

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """Gate 02: impact-map.txt exists, has every section, and was made for the head under review.
 
 A map for another range, or one a failed git call left empty, still has every `## ` heading, so counting

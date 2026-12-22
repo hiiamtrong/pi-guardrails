@@ -3,7 +3,7 @@
 # so a skipped step shows as FAIL instead of depending on the agent remembering it.
 set -u
 N=$1
-[ -n "${RV:-}" ] || { f="$(dirname "$0")/../.pipeline-env"; [ ! -f "$f" ] || . "$f"; }  # run by hand: the /review-pr extension wrote the environment next to the tools
+[ -n "${RV:-}" ] || { f="$(dirname "$0")/.pipeline-env"; [ ! -f "$f" ] || . "$f"; }  # run by hand: the /review-pr extension wrote the environment next to the tools
 RV=${RV:?set RV}
 [ -f "${HANDBOOK:-}" ] || { echo "ABORT: set RV, HANDBOOK and REVIEWER (the /review-pr extension does)" >&2; exit 2; }
 REPO=${REPO:?set REPO (owner/name)}
@@ -14,6 +14,8 @@ WT=${WT:-$RV/.worktrees/${WT_PREFIX:?set WT_PREFIX}$N}
 POST_DIR=${POST_DIR:-/tmp/rv/post}
 WORK=${WORK:-$EVID/gates}
 AS_OF=${AS_OF:-}
+RV_BIN=${RV_BIN:-$T/rv}
+ledger() { RV="$RV" "$RV_BIN" record --component gate --pr "$N" --repo "$REPO" "$@" >/dev/null 2>&1 || true; }  # the error ledger (rv errors); never changes the verdict
 mkdir -p "$WORK" || exit 2
 ROWS=()
 gate() {
@@ -27,6 +29,12 @@ gate() {
   ROWS+=("$(printf '%-3s %-11s %-5s rc=%s FAIL=%-2s MANUAL=%s' "$step" "$name" "$st" "$rc" "$f" "$m")")
   [ "$st" = PASS ] || { echo "---- $step $name"; grep -E 'FAIL|ABORT|WARN|^  ' "$WORK/$step-$name.log" | head -14; }
 }
+if [ ! -d "$WT" ]; then  # a gate never changes the environment: it names the commands and stops
+  MSG="ABORT: worktree $WT chưa có. Tạo bằng: git -C $RV fetch origin +pull/$N/head:refs/remotes/pr/$N && git -C $RV worktree add $WT refs/remotes/pr/$N"
+  echo "$MSG" >&2
+  [ -n "${CALLER_RECORDS:-}" ] || ledger --step 00 --exit 2 --message "$MSG"  # pipeline_step.py records the ABORT itself
+  exit 2
+fi
 HEAD=$(git -C "$WT" rev-parse HEAD) || exit 2
 BASE=$(git -C "$RV" merge-base "origin/${BASE_BRANCH:-develop}" "$HEAD") || exit 2
 export GH_TOKEN="$(gh auth token -h github.com -u "$REVIEWER")"
@@ -72,7 +80,17 @@ pin_ok() {
   echo "PIN: MANUAL người review đã nói OK post"
 }
 gate 06 pin pin_ok
-if grep -q '^- Trạng thái: \*\*đã post' "$DRAFT" && [ -z "$AS_OF" ]; then gate 07 after "$T/after_post.sh" "$N" "$DRAFT"; fi
+after_skipped() {
+  local why='gate 07 không chạy vì draft chưa có dòng "- Trạng thái: **đã post": thêm dòng đó sau khi post rồi chạy lại bước 07'
+  echo "AFTER: FAIL $why"
+  ledger --step 07 --message "$why" --head "$HEAD"
+  return 1
+}
+if grep -q '^- Trạng thái: \*\*đã post' "$DRAFT"; then
+  [ -n "$AS_OF" ] || gate 07 after "$T/after_post.sh" "$N" "$DRAFT"
+elif [ -n "${ONLY:-}" ]; then  # step 07 was asked for; a full run before posting stays quiet
+  gate 07 after after_skipped
+fi
 echo "==== #$N head ${HEAD:0:10} base ${BASE:0:10} draft $(basename "$DRAFT")${AS_OF:+ as-of $AS_OF} | triggers: $(cut -f1 "$WORK/triggers.tsv" | sort | uniq -c | tr -s ' ' | tr '\n' ' ')| tests cần xếp loại: $(grep -vc NONE "$WORK/expected.tsv")"
 printf '%s\n' "${ROWS[@]}"
 printf '%s\n' "${ROWS[@]}" | grep -qE ' (FAIL|ABORT) ' && exit 1 || exit 0

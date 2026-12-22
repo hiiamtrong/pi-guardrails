@@ -1,8 +1,9 @@
+#!/usr/bin/env python3.12
 """Build GitHub review payloads from a draft in reports/reviews/<PR>.md.
 
 Usage: python3 reports/reviews/tools/build_payload.py <PR>
-Writes /tmp/rv/post/<PR>.review.json and /tmp/rv/post/<PR>.reply-<comment_id>.json,
-then prints a preview. Posting stays a separate, manual `gh api` step.
+Writes $POST_DIR/<PR>.review.json and $POST_DIR/<PR>.reply-<comment_id>.json
+(default /tmp/rv/post), then prints a preview. Posting stays a separate, manual `gh api` step.
 """
 import json
 import pathlib
@@ -12,15 +13,19 @@ import sys
 
 n = sys.argv[1]
 draft = pathlib.Path(os.path.abspath(__file__)).parent.parent / f'{n}.md'
-out = pathlib.Path('/tmp/rv/post')
+out = pathlib.Path(os.environ.get('POST_DIR', '/tmp/rv/post'))
 out.mkdir(parents=True, exist_ok=True)
 t = draft.read_text()
 
 if '## Comment đã có' not in t:
     print(f"WARNING: {n}.md has no '## Comment đã có' section: list every review and comment incl. bots with tools/comments_seen.sh before posting", file=sys.stderr)
 
-sha = re.search(r'Reviewed head: `([0-9a-f]{40})`', t).group(1)
-event = re.search(r'(?:Planned event|Event): `(\w+)`', t).group(1)
+head_match = re.search(r'Reviewed head: `([0-9a-f]{40})`', t)
+event_match = re.search(r'(?:Planned event|Event): `(\w+)`', t)
+if head_match is None or event_match is None:
+    sys.exit('draft must include Reviewed head and Planned event')
+sha = head_match.group(1)
+event = event_match.group(1)
 
 comments = []
 for m in re.finditer(

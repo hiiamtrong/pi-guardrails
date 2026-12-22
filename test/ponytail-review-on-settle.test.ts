@@ -25,6 +25,11 @@ const bare = mkdtempSync(join(tmpdir(), "ponytail-no-repo-"));
 // Each setup gets its own agent directory so the findings database never touches
 // the real ~/.pi/agent and tests stay isolated.
 const agentDirs: string[] = [];
+const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
+test.afterEach(() => {
+  if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+  else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
+});
 process.on("exit", () => {
   rmSync(bare, { recursive: true, force: true });
   for (const dir of agentDirs) rmSync(dir, { recursive: true, force: true });

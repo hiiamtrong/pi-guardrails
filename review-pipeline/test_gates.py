@@ -54,6 +54,169 @@ class CheckRunsHead(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('trial-vs-develop', out)
 
+    def test_a_vietnamese_develop_title_is_not_a_false_fail(self):
+        # The agent sometimes titles the develop block in Vietnamese ("test mới chạy trên develop");
+        # the gate must still recognise it, or a PR fails a check it actually satisfied.
+        log = (block(f'#1 trial merge {HEAD} (tests)', '9 failed, 600 passed')
+               + block(f'test mới chạy trên develop, head {HEAD}', '7 failed, 1 passed')
+               + 'only on trial: 0 | only on develop: 0\n')
+        code, out = check_runs(log, HEAD)
+        self.assertEqual(code, 0, out)
+
+
+class RunTestsWrapper(unittest.TestCase):
+    """run_tests_rc.sh keeps pytest's rc, absorbs one transient empty run, and never hides a real failure."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.rv = pathlib.Path(self.tmp.name)
+        tools = self.rv / 'reports' / 'reviews' / 'tools'
+        tools.mkdir(parents=True)
+        self.fake = tools / 'run_pr_tests.sh'
+        self.handbook = self.rv / 'HANDBOOK.md'
+        self.handbook.write_text('handbook\n')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_fake(self, body):
+        self.fake.write_text('#!/bin/bash\n' + body)
+        self.fake.chmod(0o755)
+
+    def run_rc(self, *args):
+        return subprocess.run(['bash', str(HERE / 'run_tests_rc.sh'), *args],
+                              env={**os.environ, 'RV': str(self.rv), 'HANDBOOK': str(self.handbook), 'REVIEW_PIPELINE_HOME': str(self.rv)},
+                              capture_output=True, text=True)
+
+    def test_passes_pytest_rc_through(self):
+        self.write_fake('echo "8 passed, 5 warnings in 0.86s"\necho "R0::pytest_rc=0"\nexit 0\n')
+        r = self.run_rc('20152', 'tests/test_hashtag.py')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('pytest_rc=0', r.stdout)
+
+    def test_retries_once_then_passes(self):
+        # First call comes back empty (an infrastructure failure, exit 125); the second has a real result.
+        counter = self.rv / 'count'
+        self.write_fake(f'''n=$(cat "{counter}" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "{counter}"
+if [ "$n" -eq 1 ]; then exit 125; fi
+echo "8 passed, 5 warnings in 0.86s"
+echo "R0::pytest_rc=0"
+exit 0
+''')
+        r = self.run_rc('20152', 'tests/test_hashtag.py')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('pytest_rc=0', r.stdout)
+        self.assertIn('retrying once', r.stderr)
+        # The retry notice must not carry the word VOID, or the gate would read a recovered run as void.
+        self.assertNotIn('VOID', r.stderr)
+
+    def test_timeout_is_not_retried_and_reports_the_exit_code(self):
+        # 124 (timeout) fails the same way twice: no retry, reported VOID with the wrapper's exit code.
+        self.write_fake('exit 124\n')
+        r = self.run_rc('20152', 'tests/test_hashtag.py')
+        self.assertEqual(r.returncode, 3)
+        self.assertIn('pytest_rc=VOID', r.stdout)
+        self.assertIn('124', r.stdout)
+        self.assertNotIn('retrying', r.stderr)
+
+    def test_void_is_recorded_when_the_runner_could_not_record_it(self):
+        self.write_fake('exit 127\n')
+        stub = self.rv / 'rv-stub'
+        argv = self.rv / 'argv'
+        stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{argv}"\n')
+        stub.chmod(0o755)
+        env = {**os.environ, 'RV': str(self.rv), 'HANDBOOK': str(self.handbook), 'RV_BIN': str(stub)}
+        result = subprocess.run(['bash', str(HERE / 'run_tests_rc.sh'), '20152'], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3)
+        args = argv.read_text().splitlines()
+        self.assertEqual(args[args.index('--exit') + 1], '3')
+        self.assertIn('pytest_rc=VOID', args[args.index('--message') + 1])
+
+
+    def rows_after(self, *args, **extra_env):
+        calls = self.rv / 'calls'
+        stub = self.rv / 'rv-stub'
+        stub.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+        stub.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != 'K3S_SSH'}
+        env.update(RV=str(self.rv), HANDBOOK=str(self.handbook), RV_BIN=str(stub), **extra_env)
+        r = subprocess.run(['bash', str(HERE / 'run_tests_rc.sh'), *args], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertNotIn('retrying', r.stderr)
+        return calls.read_text().splitlines()
+
+    def test_a_setup_failure_the_project_runner_did_not_record_gets_a_void_line(self):
+        self.write_fake('echo "no worktree" >&2\nexit 1\n')
+        rows = self.rows_after('20152')
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn('pytest_rc=VOID', rows[0])
+
+    def test_a_setup_failure_the_shared_runner_recorded_is_counted_once_with_its_pr(self):
+        self.fake.write_text((HERE / 'run_pr_tests.sh').read_text())
+        self.fake.chmod(0o755)
+        worktree = self.rv / '.worktrees' / 'swag-pr-7'
+        worktree.mkdir(parents=True)
+        rows = self.rows_after(str(worktree), REVIEW_ENV='local')
+        self.assertEqual(len(rows), 1, rows)
+        self.assertIn('--exit 2 --pr 7 ', rows[0])
+
+
+class PrTestsK3sGuard(unittest.TestCase):
+    """run_pr_tests.sh must not let an unconfirmed k3s run exit 0 and read as a pass."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        tools = self.root / 'reports' / 'reviews' / 'tools'
+        (tools / 'k3s').mkdir(parents=True)
+        # run_pr_tests.sh resolves REPO from its own location (T/../../..), so the temp root only becomes
+        # the repo when the script sits in the deployed reports/reviews/tools layout.
+        (tools / 'run_pr_tests.sh').write_text((HERE / 'run_pr_tests.sh').read_text())
+        self.stub = tools / 'k3s' / 'rv_k3s.sh'
+        self.wt = self.root / 'wt'
+        self.wt.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_k3s(self, stub_body):
+        self.stub.write_text('#!/bin/sh\n' + stub_body)
+        self.stub.chmod(0o755)
+        return subprocess.run(['bash', str(self.root / 'reports' / 'reviews' / 'tools' / 'run_pr_tests.sh'), str(self.wt), 'tests/test_hashtag.py'],
+                              env={**os.environ, 'K3S_SSH': 'reviewer@node', 'REVIEW_ENV': 'k3s'},
+                              capture_output=True, text=True)
+
+    def test_infrastructure_exit_is_recorded_without_changing_the_status(self):
+        recorder = self.root / 'record'
+        argv = self.root / 'argv'
+        recorder.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{argv}"\n')
+        recorder.chmod(0o755)
+        # Like the real rv_k3s.sh, the stub records its own exit through RV_BIN.
+        self.stub.write_text('#!/bin/sh\n"$RV_BIN" record --component k3s\necho "Error: runner unavailable"\nexit "$FAKE_EXIT"\n')
+        self.stub.chmod(0o755)
+        script = self.root / 'reports/reviews/tools/run_pr_tests.sh'
+        for code in (123, 124, 125):
+            with self.subTest(code=code):
+                env = {**os.environ, 'K3S_SSH': 'reviewer@node', 'REVIEW_ENV': 'k3s', 'RV_BIN': str(recorder), 'FAKE_EXIT': str(code)}
+                result = subprocess.run(['bash', str(script), str(self.wt), 'tests/test_hashtag.py'], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, code)
+                args = argv.read_text().splitlines()
+                argv.unlink()
+                self.assertEqual(args.count('record'), 1, 'one run, one ledger line')
+                self.assertEqual(args[args.index('--exit') + 1], str(code))
+                self.assertEqual(args[args.index('--message') + 1], 'Error: runner unavailable')
+
+    def test_unconfirmed_k3s_result_exits_125_not_zero(self):
+        # rv_k3s comes back with no pytest summary (ssh dropped, pod died): reading that as a pass used to hide the failure.
+        r = self.run_k3s('exit 0\n')
+        self.assertEqual(r.returncode, 125, r.stderr)
+        self.assertIn('UNCONFIRMED RESULT', r.stderr)
+
+    def test_confirmed_k3s_result_exits_zero(self):
+        r = self.run_k3s('echo "8 passed, 5 warnings in 0.86s"\nexit 0\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn('UNCONFIRMED RESULT', r.stderr)
+
 
 class DocsOnly(unittest.TestCase):
     def test_a_diff_of_documents_needs_no_test_run(self):
@@ -91,7 +254,10 @@ class ParallelNotes(unittest.TestCase):
             env = {'RV': rv, 'PATH': '/usr/bin:/bin'}
             procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'note', '1', '00', '--msg', f'n{i}'],
                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(40)]
-            results = [(p.wait(), p.stderr.read()) for p in procs]
+            results = []
+            for p in procs:
+                _, stderr = p.communicate()
+                results.append((p.returncode, stderr))
             work = pathlib.Path(rv, 'reports', 'reviews', 'evidence', '1', 'gates')
             events = [json.loads(line) for line in (work / 'events.jsonl').read_text().splitlines()]
             leftovers = [p.name for p in work.iterdir() if p.name.endswith('.tmp')]
@@ -107,7 +273,7 @@ import pipeline_ui
 
 def step(rv, *args, check=True, env=None):
     done = subprocess.run([sys.executable, '-I', str(HERE / 'pipeline_step.py'), *args],
-                          env={'RV': rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', **(env or {})}, capture_output=True, text=True)
+                          env={'RV': rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'REVIEW_PIPELINE_HOME': rv, **(env or {})}, capture_output=True, text=True)
     if check:
         assert done.returncode == 0, done.stderr
     return done
@@ -152,6 +318,7 @@ class Resume(Session):
         begin(self.rv, '1')
         step(self.rv, 'start', '1', '00')
         _, first = begin(self.rv, '1')
+        assert first is not None
         self.assertTrue(first['resumed'])
         self.assertEqual(first['next'], '00')
         events = gates(self.rv, '1') / 'events.jsonl'
@@ -162,6 +329,7 @@ class Resume(Session):
         begin(self.rv, '1')
         step(self.rv, 'start', '1', '00')
         _, fresh = begin(self.rv, '1', '--restart')
+        assert fresh is not None
         self.assertFalse(fresh['resumed'])
         self.assertEqual(len(list(gates(self.rv, '1').glob('events-*'))), 1)
 
@@ -169,6 +337,7 @@ class Resume(Session):
         begin(self.rv, '1')
         step(self.rv, 'end', '1')
         _, again = begin(self.rv, '1')
+        assert again is not None
         self.assertFalse(again['resumed'])
 
 
@@ -182,6 +351,7 @@ class Owner(Session):
         self.assertEqual(len((gates(self.rv, '1') / 'events.jsonl').read_text().splitlines()), 1)
         taken, data = begin(self.rv, '1', '--owner', str(theirs), '--takeover')
         self.assertEqual(taken.returncode, 0)
+        assert data is not None
         self.assertTrue(data['resumed'])
 
     def test_a_dead_owner_does_not_block(self):
@@ -190,6 +360,7 @@ class Owner(Session):
         begin(self.rv, '1', '--owner', str(dead.pid))
         done, data = begin(self.rv, '1', '--owner', str(self.sleeper()))
         self.assertEqual(done.returncode, 0)
+        assert data is not None
         self.assertTrue(data['resumed'])
 
 
@@ -273,17 +444,20 @@ class WaitingStep(Session):
     def test_manual_step_is_next_and_waiting_not_done(self):
         self.seed([(n, 'pass') for n in ('00', '01', '02', '03', '04')] + [('05', 'manual')])
         _, data = begin(self.rv, '1')
+        assert data is not None
         self.assertEqual(data['done'], ['00', '01', '02', '03', '04'])
         self.assertEqual((data['next'], data['waiting']), ('05', '05'))
 
     def test_a_gap_before_the_manual_step_is_next_and_nothing_waits(self):
         self.seed([('00', 'pass'), ('01', 'pass'), ('05', 'manual')])
         _, data = begin(self.rv, '1')
+        assert data is not None
         self.assertEqual(data['done'], ['00', '01'])
         self.assertEqual((data['next'], data['waiting']), ('02', None))
 
     def test_a_fresh_begin_has_nothing_waiting(self):
         _, data = begin(self.rv, '1')
+        assert data is not None
         self.assertEqual((data['next'], data['waiting'], data['done']), ('00', None, []))
 
 
@@ -347,7 +521,9 @@ class IdleBanner(unittest.TestCase):
 class DescriptionHash(unittest.TestCase):
     def test_the_guard_hashes_raw_bytes_so_it_matches_shasum_on_a_crlf_description(self):
         template = (HERE / 'post_guard.template.sh').read_text()
-        snippet = re.search(r'python3\.12 -c "(import hashlib[^"]*)"', template).group(1)
+        match = re.search(r'python3\.12 -c "(import hashlib[^"]*)"', template)
+        assert match is not None
+        snippet = match.group(1)
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / 'desc.txt'
             path.write_bytes(b'## PR\r\nline two\r\n')
@@ -594,6 +770,169 @@ esac
         self.assertEqual(self.run_step('start', '01', 'b' * 40).returncode, 0)
         (self.work / 'head.sha').write_text('a' * 40 + '\n')
         self.assertEqual(self.run_step('start', '01', 'b' * 40, down=True).returncode, 0)
+
+
+class LedgerHook(unittest.TestCase):
+    """Every ABORT and every gate that did not run is reported to `rv record`; a broken recorder never changes the verdict."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.rv = self.tmp.name
+        self.tools = pathlib.Path(self.rv, 'tools')
+        self.tools.mkdir()
+        for item in HERE.iterdir():
+            if item.is_file() and item.suffix in ('.py', '.sh', '.md') and not item.name.startswith('test_'):
+                (self.tools / item.name).symlink_to(item)
+        self.argv = pathlib.Path(self.rv, 'argv.txt')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake(self, name, body):
+        path = self.tools / name
+        path.unlink(missing_ok=True)
+        path.write_text('#!/bin/sh\n' + body)
+        path.chmod(0o755)
+        return path
+
+    def done(self, step_no='00', recorder='printf "%s\\n" "$@" > "$ARGV_OUT"\n'):
+        stub = self.fake('rv_stub', recorder)
+        env = {'RV': self.rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': str(stub), 'ARGV_OUT': str(self.argv)}
+        return subprocess.run([sys.executable, '-I', str(self.tools / 'pipeline_step.py'), 'done', '1', step_no], env=env, capture_output=True, text=True)
+
+    def test_abort_item_is_recorded_with_step_and_pr(self):
+        self.fake('pipeline_status.sh', 'echo "boom" >&2\nexit 2\n')
+        gates(self.rv, '1').mkdir(parents=True)
+        gates(self.rv, '1').joinpath('head.sha').write_text('a' * 40 + '\n')
+        result = self.done()
+        self.assertEqual(result.returncode, 10, result.stderr)
+        argv = self.argv.read_text().splitlines()
+        self.assertEqual(argv[:1], ['record'])
+        for pair in (('--step', '00'), ('--pr', '1'), ('--component', 'gate'), ('--head', 'a' * 40), ('--message', 'ABORT: pipeline_status.sh dừng với exit 2: boom')):
+            self.assertEqual(argv[argv.index(pair[0]) + 1], pair[1], pair)
+
+    def test_an_early_abort_is_recorded_here_and_the_gate_script_is_told_not_to(self):
+        self.fake('pipeline_status.sh', 'echo "${CALLER_RECORDS:-unset}" > "$ARGV_OUT.env"\necho "ABORT: worktree /x chưa có. Tạo bằng: y" >&2\nexit 2\n')
+        self.done()
+        self.assertEqual(pathlib.Path(f'{self.argv}.env').read_text().strip(), '1')
+        self.assertIn('worktree /x chưa có', self.argv.read_text())
+
+    def test_a_gate_that_broke_without_a_fail_line_is_recorded_with_its_last_log_line(self):
+        self.fake('pipeline_status.sh', 'printf "%s\\n" "gate_intake.sh: Permission denied" > "$WORK/00-intake.log"\necho "00 intake FAIL rc=126"\nexit 1\n')
+        gates(self.rv, '1').mkdir(parents=True)
+        result = self.done()
+        self.assertEqual(result.returncode, 10, result.stderr)
+        argv = self.argv.read_text().splitlines()
+        self.assertTrue(argv[argv.index('--message') + 1].endswith(': gate_intake.sh: Permission denied'), argv)
+
+    def test_a_gate_that_did_not_run_is_recorded(self):
+        self.fake('pipeline_status.sh', 'echo "02 impact PASS rc=0"\nexit 0\n')
+        self.done('02')
+        self.assertIn('gate của bước này không chạy, không có log', self.argv.read_text())
+
+    def test_abort_from_intake_is_recorded_when_it_blocks_a_later_step(self):
+        self.fake('pipeline_status.sh', 'echo "00 intake ABORT rc=2"\necho "02 impact PASS rc=0"\nexit 1\n')
+        work = gates(self.rv, '1')
+        work.mkdir(parents=True)
+        (work / '00-intake.log').write_text('INTAKE: ABORT worktree unavailable\n')
+        (work / '02-impact-map.log').write_text('IMPACT: PASS ok\n')
+        result = self.done('02')
+        self.assertEqual(result.returncode, 10, result.stderr)
+        self.assertIn('worktree unavailable', self.argv.read_text())
+
+    def test_unreadable_head_does_not_change_the_verdict(self):
+        self.fake('pipeline_status.sh', 'echo "boom" >&2\nexit 2\n')
+        gates(self.rv, '1').mkdir(parents=True)
+        head = gates(self.rv, '1') / 'head.sha'
+        head.write_text('a' * 40 + '\n')
+        head.chmod(0)
+        result = self.done()
+        self.assertEqual(result.returncode, 10, result.stderr)
+        self.assertIn('VERDICT bước 00', result.stdout)
+
+    def test_a_failing_stub_binary_does_not_change_the_verdict(self):
+        self.fake('pipeline_status.sh', 'echo "boom" >&2\nexit 2\n')
+        recorded = self.done()
+        broken = self.done(recorder='exit 9\n')
+        missing = subprocess.run([sys.executable, '-I', str(self.tools / 'pipeline_step.py'), 'done', '1', '00'],
+                                 env={'RV': self.rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': f'{self.rv}/no-such-rv'}, capture_output=True, text=True)
+        self.assertEqual((recorded.returncode, broken.returncode, missing.returncode), (10, 10, 10))
+        self.assertEqual(broken.stdout, recorded.stdout)
+        self.assertEqual(missing.stdout, recorded.stdout)
+
+
+class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
+    """A missing worktree names the command that creates it, and gate 07 says why it did not run instead of leaving no log."""
+
+    FAKE_GH = StackedBase.FAKE_GH
+    run_gate = StackedBase.run_gate
+    REASON = 'gate 07 không chạy vì draft chưa có dòng "- Trạng thái: **đã post"'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = pathlib.Path(self.tmp.name)
+        self.calls = self.dir / 'calls.txt'
+        self.work = self.dir / 'work'
+        self.stub = self.dir / 'rv-stub'
+        self.stub.write_text(f'#!/bin/sh\nprintf "%s|" "$@" >> "{self.calls}"\necho >> "{self.calls}"\n')
+        self.stub.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def recorded(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def status_without_worktree(self, **extra):
+        handbook = self.dir / 'handbook.md'
+        handbook.write_text('x')
+        env = {'PATH': '/usr/bin:/bin', 'RV': str(self.dir), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-',
+               'RV_BIN': str(self.stub), **extra}
+        return subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)
+
+    def after(self, **extra):
+        return self.run_gate('develop', '## PR Dependencies\n- None\n', '', work=self.work, default_wt=True, status=True,
+                             extra_env={'GATES': '00 07', 'RV_BIN': str(self.stub), **extra})
+
+    def test_missing_worktree_aborts_with_the_command_to_create_it(self):
+        done = self.status_without_worktree()
+        self.assertEqual(done.returncode, 2, done.stderr)
+        wt = f'{self.dir}/.worktrees/wt-9'
+        self.assertIn(f'ABORT: worktree {wt} chưa có', done.stderr)
+        self.assertIn(f'git -C {self.dir} worktree add {wt} refs/remotes/pr/9', done.stderr)
+        self.assertIn(f'git -C {self.dir} fetch origin +pull/9/head:refs/remotes/pr/9', done.stderr)
+        [call] = self.recorded()
+        self.assertIn(f'--message|ABORT: worktree {wt} chưa có', call)
+        self.assertIn('--exit|2|', call)
+
+    def test_a_caller_that_records_the_abort_itself_gets_no_second_line(self):
+        done = self.status_without_worktree(CALLER_RECORDS='1')
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertEqual(self.recorded(), [])
+
+    def test_step_07_without_the_posted_marker_fails_with_the_reason_not_no_log(self):
+        code, out = self.after(ONLY='00 07')
+        self.assertEqual(code, 1, out)
+        self.assertRegex(out, r'07 +after +FAIL')
+        self.assertIn(self.REASON, (self.work / '07-after.log').read_text())
+        items = pipeline_ui.collect(self.work, {m['num']: m['st'] for m in pipeline_ui.ROW.finditer(out)})['07'] or []
+        self.assertEqual([i['st'] for i in items], ['FAIL'])
+        self.assertTrue(items[0]['msg'].startswith(self.REASON), items[0]['msg'])
+        [call] = self.recorded()
+        self.assertIn(f"--step|07|--message|{items[0]['msg']}|", call)
+
+    def test_full_status_without_ONLY_still_skips_07_quietly(self):
+        code, out = self.after()
+        self.assertNotRegex(out, r'07 +after')
+        self.assertFalse((self.work / '07-after.log').exists())
+        self.assertEqual(self.recorded(), [])
+
+    def test_a_posted_draft_still_runs_after_post(self):
+        draft = self.dir / 'posted.md'
+        draft.write_text('- Trạng thái: **đã post**\n')
+        code, out = self.after(ONLY='07', DRAFT=str(draft))
+        self.assertRegex(out, r'07 +after')
+        self.assertNotIn(self.REASON, (self.work / '07-after.log').read_text())
 
 
 class ValueOrigin(unittest.TestCase):
@@ -1024,7 +1363,7 @@ class DraftVoice(unittest.TestCase):
     def test_the_project_template_decides_the_points_and_the_budget(self):
         """A project whose draft_template.md numbers five points and sets a body budget is checked against those five,
         not against this checker's own seven, and its body has a word limit. No template means no limit."""
-        self.assertEqual(self.cd.points_from_template(str(HERE.parent / 'steps')), self.cd.DEFAULT_POINTS)
+        self.assertEqual(self.cd.points_from_template(str(HERE / 'steps')), self.cd.DEFAULT_POINTS)
         with tempfile.TemporaryDirectory() as tmp:
             (pathlib.Path(tmp) / 'draft_template.md').write_text(
                 '1. Breaks current production behaviour: \n2. Feature flag: \n3. Security: \n'
@@ -1033,7 +1372,7 @@ class DraftVoice(unittest.TestCase):
                              ['Breaks current production behaviour', 'Feature flag', 'Security', 'Serious bug',
                               'Architecture'])
             self.assertEqual(self.cd.body_budget(tmp), 200)
-        self.assertIsNone(self.cd.body_budget(str(HERE.parent / 'steps')))
+        self.assertIsNone(self.cd.body_budget(str(HERE / 'steps')))
 
     def test_repeats_that_are_not_ideas_are_left_alone(self):
         self.assertIsNone(self.cd.repeated_phrase('1. No. 2. No issue. 3. No. Heads up that this is DM. Heads up that this is DM.'))
@@ -1241,11 +1580,25 @@ class PostGuardPayload(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name, payload in payloads.items():
                 pathlib.Path(tmp, name).write_text(json.dumps(payload))
-            script = f'set -u; D=9; V2={HERE}; fail() {{ echo "ABORT: $*"; exit 1; }}\n{snippet}\necho passed\n'
+            script = f'set -u; D=9; TOOLS_DIR={HERE}; fail() {{ echo "ABORT: $*"; exit 1; }}\n{snippet}\necho passed\n'
             return subprocess.run(['bash', '-c', script], cwd=tmp, capture_output=True, text=True)
 
     def review(self, body='Clean body.', inline='Clean inline.'):
         return {'commit_id': 'a' * 40, 'event': 'COMMENT', 'body': body, 'comments': [{'path': 'a.py', 'line': 3, 'body': inline}]}
+
+    def test_a_failed_check_is_reported_to_the_ledger_and_still_stops_the_post(self):
+        lines = {line.split('=')[0].split('(')[0]: line for line in self.TEMPLATE.splitlines()}
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = pathlib.Path(tmp, 'rv')
+            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGV_OUT"\n')
+            stub.chmod(0o755)
+            script = f'set -u; N=9; RV=/nonexistent; TOOLS_DIR=/nonexistent; {lines["RV_BIN"]}\n{lines["fail"]}\nfail "head moved: a b"\necho not reached\n'
+            done = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env={'PATH': '/usr/bin:/bin', 'RV_BIN': str(stub), 'ARGV_OUT': f'{tmp}/argv.txt'})
+            argv = pathlib.Path(tmp, 'argv.txt').read_text().splitlines()
+        self.assertEqual((done.returncode, done.stdout.strip()), (1, 'ABORT: head moved: a b'))
+        self.assertEqual(argv[:1], ['record'])
+        for pair in (('--component', 'post_guard'), ('--step', '06'), ('--pr', '9'), ('--message', 'ABORT: head moved: a b')):
+            self.assertEqual(argv[argv.index(pair[0]) + 1], pair[1], pair)
 
     def test_it_runs_after_the_pin_check_and_before_guards_passed(self):
         order = [self.TEMPLATE.index(s) for s in (self.PIN, 'check_local_paths.py', 'echo "guards passed')]

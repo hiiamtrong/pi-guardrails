@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """check_local_paths.py <file>... | --text <text> | --payload <json>...   [--json]
 
 Text that goes to GitHub must not cite a path only this machine has. This is the one place that rule lives:

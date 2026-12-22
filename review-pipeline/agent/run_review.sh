@@ -82,7 +82,7 @@ set -e
 # Red gates are the normal outcome the human reads, so the table is recorded whatever its exit code.
 {
   echo "project=$NAME pr=$PR rc=$RC finished=$(date -u +%FT%TZ)"
-  "$DIR/reports/reviews/tools/v2/pipeline_status.sh" "$PR" 2>&1 || true
+  "$DIR/reports/reviews/tools/pipeline_status.sh" "$PR" 2>&1 || true
 } > "$EVID/auto-status.txt"
 remove_pr_worktrees "$DIR" "$PR"
 find "$HOME/.pi/agent/sessions" -type f -mtime +14 -delete

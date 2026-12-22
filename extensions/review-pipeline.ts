@@ -35,7 +35,7 @@ function engineDir(): string {
 // Rules live next to pi's memory: <agent dir>/review-pipeline/{global,projects/<repo path>}.
 function rulesHome(): string {
   return (
-    process.env.REVIEW_PIPELINE_HOME ??
+    process.env.REVIEW_PIPELINE_HOME ||
     join(resolve(process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent")), "review-pipeline")
   );
 }
@@ -289,7 +289,12 @@ export function assembleTools(root: string, rules: string[], env: Env = {}): str
   mkdirSync(reviews, { recursive: true });
   const built = mkdtempSync(join(reviews, ".tools-"));
   writeFileSync(join(built, MANAGED), "");
-  for (const source of [engineDir(), ...[...rules].reverse().map((rule) => join(rule, "tools"))]) overlay(source, built);
+  for (const source of [engineDir(), ...[...rules].reverse().map((rule) => join(rule, "tools"))]) {
+    overlay(source, built);
+    overlay(join(source, "v2"), built); // overrides written for the old layout land flat
+  }
+  rmSync(join(built, "v2"), { recursive: true, force: true });
+  symlinkSync(".", join(built, "v2")); // shortcut: transition link so the old tools/v2/<script> paths still run, remove in phase 4
   writeFileSync(join(built, ".pipeline-env"), Object.entries(env).map(([key, value]) => `export ${key}=${shellQuote(value)}\n`).join(""));
   const previous = existing?.isSymbolicLink() ? readlinkSync(dir) : undefined;
   if (existing && !existing.isSymbolicLink()) rmSync(dir, { recursive: true }); // a real folder an older version built
@@ -447,7 +452,7 @@ export function kickoff(repo: string, reviewer: string, rules: string[], pr: str
         "- Xong thì gọi review_step action=end.",
       ];
   const text = [
-    `Review PR ${repo} #${pr} theo pipeline v2. UI đã mở ở ${url}.`,
+    `Review PR ${repo} #${pr} theo pipeline. UI đã mở ở ${url}.`,
     "Review đã mở: không gọi lại review_start hoặc /review-pr. Tiếp tục trực tiếp bằng review_step.",
     `Bước 06 và mọi lệnh gh trong pipeline đọc repo ${repo} qua biến REPO; khi cụ thể hoá post_guard.template.sh thì điền __REPO__ = ${repo} và __REVIEWER__ = ${reviewer}. Thư mục rule, ưu tiên từ trên xuống (file nào có ở cả hai thì lấy bản trên): ${rules.join(", ")}.`,
     ...resumeLines,
@@ -539,7 +544,7 @@ export default function (pi: ExtensionAPI): void {
   function fromDisk(pr: string, cwd = process.cwd()): Active | undefined {
     const root = findRoot(cwd);
     const env = root ? readPipelineEnv(join(root, TOOLS, ".pipeline-env")) : undefined;
-    return root && env ? { pr, script: join(root, TOOLS, "v2", "pipeline_step.py"), env, widget: "" } : undefined;
+    return root && env ? { pr, script: join(root, TOOLS, "pipeline_step.py"), env, widget: "" } : undefined;
   }
 
   function pick(pr: string | undefined): Active {
@@ -715,7 +720,7 @@ export default function (pi: ExtensionAPI): void {
     const env: Env = { REPO: repo, RV: root, HANDBOOK: handbook, REVIEWER: reviewer, RULES: rules.join(delimiter), ...policyEnv(policy, repo) };
     const linkError = assembleTools(root, rules, env);
     if (linkError) throw new Refusal(linkError);
-    const script = join(root, TOOLS, "v2", "pipeline_step.py");
+    const script = join(root, TOOLS, "pipeline_step.py");
     const pr = link.pr;
     const begin = await pipeline(script, ["begin", pr, "--owner", String(process.pid), ...flags.filter((flag) => flag !== "--bg")], env);
     if (begin.code !== 0) throw new Refusal(`Không bật được UI: ${begin.err || begin.out}`);
@@ -760,7 +765,7 @@ export default function (pi: ExtensionAPI): void {
     const ticker = setInterval(show, 1000);
     let result: Awaited<ReturnType<typeof pipeline>>;
     try {
-      result = await pipeline(join(engineDir(), "v2", "review_board.py"), argv, columns, Number(process.env.REVIEW_BOARD_TIMEOUT_MS) || 60_000, root);
+      result = await pipeline(join(engineDir(), "review_board.py"), argv, columns, Number(process.env.REVIEW_BOARD_TIMEOUT_MS) || 60_000, root);
     } finally {
       clearInterval(ticker);
       ui?.setStatus("review-board", undefined);

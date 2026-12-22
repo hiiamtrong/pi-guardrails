@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """Bật các mục bắt buộc của bản nháp từ diff, không từ mô tả: #19233 tự gọi là "keep conversations" mà vẫn xoá dữ liệu.
 
 Usage: python3.12 scan_triggers.py <worktree> <base> <head> [description.txt]   (chỉ git diff / git show)

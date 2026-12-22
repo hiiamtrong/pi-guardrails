@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """check_draft.py <draft.md> --triggers T.tsv --expected E.tsv --wt <worktree> [--labels a,b]
 
 On #19233 every gate that existed was a WARNING or a human read; these are the checks that must stop the post.

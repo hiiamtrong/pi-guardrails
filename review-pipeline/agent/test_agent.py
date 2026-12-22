@@ -53,19 +53,14 @@ sys.stdout.write(out.stdout)
 sys.exit(out.returncode)
 '''
 
-BUILD_PAYLOAD = '''import pathlib, sys
-out = pathlib.Path('/tmp/rv/post')
+BUILD_PAYLOAD = '''import os, pathlib, sys
+out = pathlib.Path(os.environ['POST_DIR'])
 out.mkdir(parents=True, exist_ok=True)
 (out / f'{sys.argv[1]}.review.json').write_text('{"event": "APPROVE"}')
 '''
 
 POST_URL = 'https://github.com/o/r/pull/9901'
 HEAD, OLD = 'a' * 40, 'b' * 40
-
-
-def clean_post_files():
-    for path in pathlib.Path('/tmp/rv/post').glob('9901.*'):
-        shutil.rmtree(path) if path.is_dir() else path.unlink()
 
 
 class AgentScripts(unittest.TestCase):
@@ -273,7 +268,7 @@ exit 0
         self.assertEqual(git(local / '.worktrees/review-pr-10', 'rev-parse', 'HEAD').stdout,
                          git(self.origin, 'rev-parse', 'HEAD').stdout)
 
-        from v2.test_gates import StackedBase
+        from test_gates import StackedBase
         gh = self.root / 'ssh-bin/gh'
         gh.write_text(StackedBase.FAKE_GH.replace('pulls/9', 'pulls/10').replace('issues/9', 'issues/10'))
         gh.chmod(0o755)
@@ -281,7 +276,7 @@ exit 0
                     'WT_PREFIX': 'review-pr-', 'FAKE_HEAD': git(self.origin, 'rev-parse', 'HEAD').stdout.strip(),
                     'FAKE_BASE': 'develop', 'FAKE_BODY': '## PR Dependencies\n- None\n', 'GATES': '00'}
         for script in ('gate_intake.sh', 'pipeline_status.sh'):
-            result = run(['bash', str(HERE.parent / 'v2' / script), '10'], env=gate_env)
+            result = run(['bash', str(HERE.parent / script), '10'], env=gate_env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('PASS', result.stdout)
 
@@ -306,15 +301,43 @@ exit 0
         self.assertIn('name: MODEL, value: "router"', job)
         self.assertNotIn('__MODEL__', job)
 
+    def test_post_directory_is_configurable_without_using_the_shared_tmp_path(self):
+        script = (HERE / 'rvctl.sh').read_text()
+        self.assertIn('POST_DIR=${POST_DIR:-/tmp/rv/post}', script)
+        self.assertIn('lock=/tmp/rv/post/$PR.lock', script)
+
+    def test_build_payload_respects_post_directory(self):
+        reviews = self.root / 'reports/reviews'
+        tools = reviews / 'tools'
+        tools.mkdir(parents=True)
+        (tools / 'build_payload.py').symlink_to(HERE.parent / 'build_payload.py')
+        (reviews / '9901.md').write_text(f'Reviewed head: `{HEAD}`\nPlanned event: `APPROVE`\n')
+        post = self.root / 'private post'
+        result = run([sys.executable, str(tools / 'build_payload.py'), '9901'], env={'POST_DIR': str(post)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        payload = json.loads((post / '9901.review.json').read_text())
+        self.assertEqual((payload['commit_id'], payload['event']), (HEAD, 'APPROVE'))
+
+    def test_build_payload_rejects_drafts_without_reviewed_head_or_event(self):
+        reviews = self.root / 'reports/reviews'
+        tools = reviews / 'tools'
+        tools.mkdir(parents=True)
+        (tools / 'build_payload.py').symlink_to(HERE.parent / 'build_payload.py')
+        (reviews / '9901.md').write_text('# incomplete draft\n')
+        result = run([sys.executable, str(tools / 'build_payload.py'), '9901'], env={'POST_DIR': str(self.root / 'post')})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('draft must include Reviewed head and Planned event', result.stderr)
+        self.assertFalse((self.root / 'post/9901.review.json').exists())
+
     def post_fixture(self, reviews=(), pull_head=HEAD):
         home = self.fixture()
         local = self.root / 'review'
         tools = local / 'reports/reviews/tools'
-        (tools / 'v2').mkdir(parents=True)
+        tools.mkdir(parents=True)
         (local / 'reports/reviews/9901.md').write_text(f'# Review\n\nReviewed head: `{HEAD}`\n\nPlanned event: `APPROVE`\n')
         (tools / '.pipeline-env').write_text('REPO=o/r\nREVIEWER=me\n')
         (tools / 'build_payload.py').write_text(BUILD_PAYLOAD)
-        (tools / 'v2/seen_from_table.py').write_text('')
+        (tools / 'seen_from_table.py').write_text('')
         (self.root / 'pull.json').write_text(json.dumps({'state': 'open', 'head': {'sha': pull_head}}))
         (self.root / 'reviews.json').write_text(json.dumps(list(reviews)))
         bin_ = self.root / 'bin'
@@ -323,14 +346,16 @@ exit 0
         (bin_ / 'ssh').write_text('#!/bin/bash\nexit 0\n')
         for f in bin_.iterdir():
             f.chmod(0o755)
-        self.addCleanup(clean_post_files)
         return {
-            'PATH': f'{bin_}:{os.environ["PATH"]}', 'HOME': str(home), 'K3S_SSH': 'node',
+            'PATH': f'{bin_}:{os.environ["PATH"]}', 'HOME': str(home), 'K3S_SSH': 'node', 'POST_DIR': str(self.root / 'post'),
             'CALLS': str(self.root / 'calls.txt'), 'PULL': str(self.root / 'pull.json'), 'REVIEWS': str(self.root / 'reviews.json'),
         }
 
     def post(self, env, *args):
-        return run(['bash', str(HERE / 'rvctl.sh'), 'post', POST_URL, *args], env=env)
+        # Isolate the fixed lock root in tests without touching /tmp/rv/post on the host.
+        script = self.root / 'rvctl-post-test.sh'
+        script.write_text((HERE / 'rvctl.sh').read_text().replace('/tmp/rv/post', str(self.root / 'shared-post')))
+        return run(['bash', str(script), 'post', POST_URL, *args], env=env)
 
     def test_post_is_a_dry_run_until_yes_is_given_in_the_button_position(self):
         env = self.post_fixture()
@@ -342,7 +367,7 @@ exit 0
         self.assertEqual(sent.returncode, 0, sent.stderr)
         self.assertIn('review=99', sent.stdout)
         self.assertEqual((self.root / 'calls.txt').read_text(), 'SENT\n')
-        self.assertFalse(pathlib.Path('/tmp/rv/post/9901.lock').exists())
+        self.assertFalse((self.root / 'shared-post/9901.lock').exists())
 
     def test_post_refuses_a_second_review_on_the_same_head(self):
         env = self.post_fixture(reviews=[{'user': {'login': 'me'}, 'commit_id': HEAD, 'state': 'APPROVED', 'id': 5}])
@@ -366,13 +391,15 @@ exit 0
 
     def test_post_refuses_while_another_post_for_the_pr_holds_the_lock(self):
         env = self.post_fixture()
-        lock = pathlib.Path('/tmp/rv/post/9901.lock')
+        lock = self.root / 'shared-post/9901.lock'
         lock.mkdir(parents=True)
-        sent = self.post(env, '--yes')
-        self.assertNotEqual(sent.returncode, 0)
-        self.assertIn('đang được post', sent.stderr)
-        self.assertFalse((self.root / 'calls.txt').exists())
-        self.assertTrue(lock.exists(), 'the other post still holds its lock')
+        for post_dir in ('post', 'other-post'):
+            with self.subTest(post_dir=post_dir):
+                sent = self.post({**env, 'POST_DIR': str(self.root / post_dir)}, '--yes')
+                self.assertNotEqual(sent.returncode, 0)
+                self.assertIn('đang được post', sent.stderr)
+                self.assertFalse((self.root / 'calls.txt').exists())
+                self.assertTrue(lock.exists(), 'the other post still holds its lock')
 
 
 if __name__ == '__main__':

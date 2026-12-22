@@ -4,7 +4,7 @@
 # A check that cannot ask GitHub (no network, no token) or has no recorded head says nothing instead of stopping the review.
 set -u
 N=$1
-[ -n "${RV:-}" ] || { f="$(dirname "$0")/../.pipeline-env"; [ ! -f "$f" ] || . "$f"; }  # run by hand: the /review-pr extension wrote the environment next to the tools
+[ -n "${RV:-}" ] || { f="$(dirname "$0")/.pipeline-env"; [ ! -f "$f" ] || . "$f"; }  # run by hand: the /review-pr extension wrote the environment next to the tools
 WORK=${WORK:-${RV:?set RV}/reports/reviews/evidence/$N/gates}
 [ -s "$WORK/head.sha" ] || exit 0
 REPO=${REPO:?set REPO (owner/name)}

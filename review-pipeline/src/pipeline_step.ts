@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isMain } from "./is_main.ts";
 import { collect, type Event, type Item, group, model, NAME, parse, portOpen, readEvents, rowStates, STEPS, statusOf, bannerOf, fmtSecs } from "./pipeline_ui.ts";
-import { Stop } from "./gates/shell.ts";
+import { alive, Stop } from "./gates/shell.ts";
 import { prepare } from "./prepare.ts";
 
 const GATES: Record<string, string> = { "00": "00", "01": "01", "02": "02", "03": "03", "04": "05", "05": "05", "06": "06", "07": "07" };
@@ -66,16 +66,6 @@ export function emit(work: string, pr: string, step: string, state: string, msg 
   const tmp = join(work, `widget.txt.${process.pid}.tmp`);
   writeFileSync(tmp, widgetLines(pr, readEvents(join(work, "events.jsonl")), Date.now() / 1000).join("\n") + "\n");
   renameSync(tmp, join(work, "widget.txt"));
-}
-
-export function alive(pid: number) {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    // EPERM means the process exists under another user, which still counts as alive.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-  return true;
 }
 
 // Only the process that makes the marker may remove this holder's lock: two that both saw it dead would otherwise

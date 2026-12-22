@@ -1,10 +1,10 @@
 // prepare <PR>: runs the repeatable collection and the project's configured checks, and writes evidence/<PR>/prepare/manifest.json
 // with one raw log per operation. It collects only: no step is passed, no head is recorded, and the gates stay the verdict.
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
-import { join } from "node:path";
-import { need, needReview, pinReviewer, run, scanner, Stop } from "./gates/shell.ts";
+import { dirname, join } from "node:path";
+import { alive, need, needReview, pinReviewer, run, scanner, Stop } from "./gates/shell.ts";
 
 export type Status = "pass" | "fail" | "abort" | "no_tests" | "timeout" | "head_moved" | "infra" | "error" | "skipped" | "interrupted";
 export type Operation = { name: string; command: string[]; status: Status; exit: number | null; startedAt: string; ms: number; log: string; artifacts: string[] };
@@ -55,12 +55,30 @@ function parseChecks(text: string | undefined): string[][] {
   return parsed as string[][];
 }
 
+// One prepare per PR and checkout: a second run would rename the folder the first one is still writing into.
+// shortcut: two runs taking over the same dead lock at once can both pass, use an OS lock if that ever happens.
+function lockRun(file: string, pr: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const take = () => writeFileSync(file, String(process.pid), { flag: "wx" });
+  try {
+    take();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const holder = Number(readFileSync(file, "utf8"));
+    // An empty file is a holder between creating it and writing its pid.
+    if (!holder || alive(holder)) throw new Stop(`ABORT: prepare của #${pr} đang chạy (pid ${holder || "?"}). Nếu không còn process nào, xoá ${file}`, 3);
+    rmSync(file, { force: true });
+    take();
+  }
+  process.once("exit", () => rmSync(file, { force: true }));
+}
+
 export async function prepare(tools: string, pr: string): Promise<number> {
   if (!/^[0-9]+$/.test(pr)) throw new Stop(`ABORT: PR phải là số, không phải ${pr}`, 2);
   const { rv, repo } = needReview();
   delete process.env.WORK; // gate_intake records the head under WORK, which only step 00 may do
-  // Taken before the reviewer token is pinned: a check runs code from the PR, and it gets what the agent's own shell would give it.
-  const inherited = { ...process.env };
+  // A check runs code from the PR: it gets the agent's shell env, minus every GitHub token, taken before the reviewer token is pinned.
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GH|GITHUB)_\w*TOKEN|_GIT_TOKEN$/.test(key)));
   const wt = process.env.WT || `${rv}/.worktrees/${need("WT_PREFIX")}${pr}`;
   const baseBranch = process.env.BASE_BRANCH || "develop";
   const checks = parseChecks(process.env.CHECKS);
@@ -80,6 +98,7 @@ export async function prepare(tools: string, pr: string): Promise<number> {
   if (!pinReviewer()) throw new Stop(`ABORT: no token for ${process.env.REVIEWER}`, 2);
 
   const dir = join(rv, "reports", "reviews", "evidence", pr, "prepare");
+  lockRun(`${dir}.lock`, pr);
   if (existsSync(dir)) renameSync(dir, `${dir}-${Date.now()}`); // the logs of an earlier run are evidence
   mkdirSync(dir, { recursive: true });
   const runner = process.env.REVIEW_ENV || (process.env.K3S_SSH ? "k3s" : "local"); // as run_pr_tests picks it

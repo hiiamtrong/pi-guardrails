@@ -104,7 +104,7 @@ test("prepare stops with HEAD_MOVED when GitHub has another head, before and aft
 
 test("configured checks record passed, failed, no-tests, timeout and infrastructure outcomes", (t) => {
   const f = fixture(t);
-  script(join(f.tools, "run_tests_rc.sh"), `echo "PR=$1 token=\${GH_TOKEN:-none}"
+  script(join(f.tools, "run_tests_rc.sh"), `echo "PR=$1 token=\${GH_TOKEN:-none} \${GITHUB_TOKEN:-none} \${GH_TOKEN_THEO:-none} \${THEO_GIT_TOKEN:-none}"
 case "$2" in
   pass) echo pytest_rc=0 ;;
   fail) echo pytest_rc=1; exit 1 ;;
@@ -115,13 +115,13 @@ case "$2" in
   hang) sleep 30 ;;
 esac`);
   const cases = ["pass", "fail", "none", "broken", "slow", "down", "hang"];
-  const done = f.run({ CHECKS: JSON.stringify([...cases.map((name) => ["run_tests_rc.sh", "{pr}", name]), ["missing.sh"]]), PREPARE_CHECK_TIMEOUT: "1" });
+  const done = f.run({ CHECKS: JSON.stringify([...cases.map((name) => ["run_tests_rc.sh", "{pr}", name]), ["missing.sh"]]), PREPARE_CHECK_TIMEOUT: "1", GH_TOKEN: "exported", GITHUB_TOKEN: "exported", GH_TOKEN_THEO: "exported", THEO_GIT_TOKEN: "exported" });
   assert.equal(done.status, 10, done.stdout + done.stderr);
   const ops = (f.manifest().operations as Operation[]).filter((op) => op.name.startsWith("check-"));
   assert.deepEqual(ops.map((op) => op.status), ["pass", "fail", "no_tests", "error", "timeout", "infra", "timeout", "fail"]);
   assert.equal(f.manifest().status, "fail");
   assert.deepEqual(ops[0]!.command.slice(1), ["7", "pass"], "{pr} is replaced and the exact command is recorded");
-  assert.match(readFileSync(ops[0]!.log, "utf8"), /^PR=7 token=none$/m, "the reviewer token pinned by prepare does not reach a check");
+  assert.match(readFileSync(ops[0]!.log, "utf8"), /^PR=7 token=none none none none$/m, "neither the pinned reviewer token nor an exported one reaches a check");
   assert.match(readFileSync(ops[7]!.log, "utf8"), /ENOENT/);
 });
 
@@ -144,6 +144,24 @@ test("prepare refuses a PR that is not a number, a missing worktree and malforme
   for (const checks of ["{", '"x"', "[[]]", '[["../x"]]', '[["a", 1]]']) assert.match(f.run({ CHECKS: checks }).stderr, /CHECKS không đúng dạng/, checks);
   assert.match(f.run({ PREPARE_TIMEOUT: "soon" }).stderr, /PREPARE_TIMEOUT phải là số/);
   assert.equal(existsSync(f.dir), false);
+});
+
+test("a second prepare of the same PR is refused, and a lock left by a dead run is taken over", (t) => {
+  const f = fixture(t);
+  const lock = `${f.dir}.lock`;
+  assert.equal(f.run().status, 0);
+  assert.equal(existsSync(lock), false, "a finished run releases its lock");
+  for (const holder of [String(process.pid), ""]) {
+    writeFileSync(lock, holder);
+    const refused = f.run();
+    assert.equal(refused.status, 3, refused.stdout + refused.stderr);
+    assert.match(refused.stderr, /đang chạy/);
+    assert.deepEqual(readdirSync(join(f.dir, "..")).sort(), ["prepare", "prepare.lock"], "the running prepare's folder is not renamed");
+  }
+  writeFileSync(lock, String(spawnSync("true").pid));
+  const taken = f.run();
+  assert.equal(taken.status, 0, taken.stdout + taken.stderr);
+  assert.equal(existsSync(lock), false);
 });
 
 test("stopping prepare kills what the running check started and marks the manifest interrupted", async (t) => {

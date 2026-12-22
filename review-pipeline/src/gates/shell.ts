@@ -49,6 +49,16 @@ export function pinReviewer(stderr: "inherit" | "ignore" = "inherit", login = ne
   return true;
 }
 
+export function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    // EPERM means the process exists under another user, which still counts as alive.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+  return true;
+}
+
 // A project's own scanner wins; a tools folder built before the scanners moved has no src/scan and uses the engine's.
 export function scanner(tools: string, name: string): [string, string[]] {
   const own = `${tools}/${name}.py`;

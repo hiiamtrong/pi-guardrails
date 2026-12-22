@@ -1818,6 +1818,10 @@ sys.stdout.buffer.write((f[key] + '\\n').encode())
         self.payload('9.review.json', self.review(body='Run log in evidence/9/runs.txt.'))
         self.stops('payload differs from the approved text')
 
+    def test_a_payload_nobody_approved_stops(self):
+        (self.tmp / 'post/9.approved.sha256').unlink()
+        self.stops('payload differs from the approved text')
+
     def test_a_local_path_in_the_pinned_payload_or_a_reply_stops(self):
         for name, payload, cited in (('9.review.json', self.review(body='Run log in evidence/9/runs.txt.'), 'evidence/9/runs.txt'),
                                      ('9.review.json', self.review(inline='See /tmp/rv/post/9.review.json.'), '/tmp/rv/post/9.review.json'),

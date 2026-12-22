@@ -271,6 +271,7 @@ class ParallelNotes(unittest.TestCase):
 
 sys.path.insert(0, str(HERE))
 import pipeline_ui
+from ts_bridge import TsModule
 
 
 def step(rv, *args, check=True, env=None):
@@ -1012,9 +1013,7 @@ class ValueOrigin(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_draft
-        cls.cd, cls.st = check_draft, ScanTs()
+        cls.cd, cls.st = TsModule('check_draft'), ScanTs()
 
     def repo(self, files_base, files_head):
         tmp = tempfile.TemporaryDirectory()
@@ -1165,9 +1164,7 @@ class InlineGate(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_draft
-        cls.cd = check_draft
+        cls.cd = TsModule('check_draft')
 
     BLOCK = ('### 1. `app/mod.py` L12 (RIGHT)\n\n**Comment (EN, sẽ post):**\n\nUse the house sentinel:\n\n```suggestion\nX = UNSET\n```\n\n'
              '**Vì sao:** conventions.\n')
@@ -1354,12 +1351,10 @@ class DraftVoice(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_draft
-        cls.cd = check_draft
+        cls.cd = TsModule('check_draft')
 
     def hits(self, text):
-        return [name for pat, name in self.cd.BANNED if re.search(pat, text)]
+        return [name for name, _ in self.cd.banned_hits(text)]
 
     def test_quote_ignores_case_backticks_and_full_stop(self):
         body = 'Your tests pass. The unlink still removes only the `provider` that was asked for.'
@@ -1411,7 +1406,7 @@ class DraftVoice(unittest.TestCase):
             'See `../reports/reviews/19823.md`.',
         ):
             with self.subTest(text=text):
-                self.assertTrue(self.cd.LOCAL_ONLY.findall(text))
+                self.assertTrue(TsModule('local_paths').local_paths([text]))
         for text in (
             'Both tests pin what I asked for: flipping the namespace filter turns one red.',
             'The conflict is in `dual_publish.py` and `realtime.md`, after #19675 changed the same function.',
@@ -1421,7 +1416,7 @@ class DraftVoice(unittest.TestCase):
             'The helper lives in `app/evidence/score.py`.',
         ):
             with self.subTest(text=text):
-                self.assertEqual(self.cd.LOCAL_ONLY.findall(text), [])
+                self.assertEqual(TsModule('local_paths').local_paths([text]), [])
 
     def test_the_project_template_decides_the_points_and_the_budget(self):
         """A project whose draft_template.md numbers five points and sets a body budget is checked against those five,
@@ -1449,9 +1444,7 @@ class SummaryGate(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_draft
-        cls.cd = check_draft
+        cls.cd = TsModule('check_draft')
 
     BODY = '\n'.join(f'{i}. {label}: No' for i, label in enumerate(
         ['Breaks current production behaviour', 'Feature flag', 'Serious bug', 'Architecture', 'Style and conventions', 'AI misuse', 'Hard to follow'], 1))
@@ -1570,9 +1563,7 @@ class LocalPaths(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_local_paths
-        cls.clp = check_local_paths
+        cls.clp = TsModule('local_paths')
 
     def cli(self, *args):
         return subprocess.run([sys.executable, '-I', str(HERE / 'check_local_paths.py'), *args], capture_output=True, text=True)
@@ -1588,16 +1579,16 @@ class LocalPaths(unittest.TestCase):
             ('at `evidence/19823/runs.txt`)', ['evidence/19823/runs.txt']),
         ):
             with self.subTest(text=text):
-                self.assertEqual(self.clp.scan([text]), want)
+                self.assertEqual(self.clp.local_paths([text]), want)
 
     def test_it_leaves_repo_paths_urls_and_pr_numbers_alone(self):
         for text in ('swag/features/livestream/signals.py', 'docs/realtime.md', 'https://github.com/swaglive/swag-server/pull/1',
                      '#19904', 'The helper lives in `app/evidence/score.py`.'):
             with self.subTest(text=text):
-                self.assertEqual(self.clp.scan([text]), [])
+                self.assertEqual(self.clp.local_paths([text]), [])
 
     def test_scan_covers_every_string_in_the_list(self):
-        self.assertEqual(self.clp.scan(['clean', 'at /Users/me/x', 'also ~/.pi/y']), ['/Users/me/x', '~/.pi/y'])
+        self.assertEqual(self.clp.local_paths(['clean', 'at /Users/me/x', 'also ~/.pi/y']), ['/Users/me/x', '~/.pi/y'])
 
     def test_the_cli_exit_codes_and_json(self):
         clean = self.cli('--text', 'see `swag/a.py` L3')
@@ -1626,8 +1617,8 @@ class LocalPaths(unittest.TestCase):
             self.assertEqual(self.cli('--payload', str(review)).returncode, 0)
 
     def test_check_draft_shares_the_pattern(self):
-        import check_draft
-        self.assertIs(check_draft.LOCAL_ONLY, self.clp.LOCAL_ONLY)
+        source = (HERE / 'src/gates/check_draft.ts').read_text()
+        self.assertIn('import { localPaths } from "./local_paths.ts";', source)
 
 
 class PostGuardPayload(unittest.TestCase):
@@ -1686,6 +1677,11 @@ class PostGuardPayload(unittest.TestCase):
         done = self.guard({'9.review.json': self.review(), '9.reply-5.json': {'body': 'ran it in /Users/me/Works/x'}})
         self.assertEqual(done.returncode, 1)
         self.assertIn('/Users/me/Works/x', done.stdout)
+
+    def test_a_payload_of_the_wrong_shape_is_not_read_as_clean(self):
+        for payload in ([], 7, {'body': 7}, {'comments': 'x'}, {'comments': ['x']}):
+            done = self.guard({'9.review.json': payload})
+            self.assertEqual(done.returncode, 1, payload)
 
     def test_an_unreadable_payload_stops_the_post_too(self):
         done = self.guard({'9.review.json': 'not a review'})

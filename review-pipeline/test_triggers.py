@@ -1,4 +1,3 @@
-import importlib.util
 import io
 import json
 import os
@@ -11,7 +10,7 @@ from contextlib import redirect_stdout
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import triggers_config as tc
+from ts_bridge import TsModule
 
 
 def git(wt, *args):
@@ -208,18 +207,6 @@ class ConfigUnread(unittest.TestCase):
         self.assertFalse([r for r in rows if r[0] == 'CONFIG_UNREAD'])
 
 
-def load_check_draft():
-    spec = importlib.util.spec_from_file_location('check_draft', HERE / 'check_draft.py')
-    module = importlib.util.module_from_spec(spec)
-    old = sys.argv
-    sys.argv = ['x']
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.argv = old
-    return module
-
-
 class SentryGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -229,7 +216,7 @@ class SentryGate(unittest.TestCase):
         self.evidence.parent.mkdir(parents=True)
         self.head = 'a' * 40
         self.rows = [('SENTRY_REVIEW', 'app/x.py:2', '-', '')]
-        self.cd = load_check_draft()
+        self.cd = TsModule('check_draft')
 
     def run_gate(self, disposition='', event='APPROVE'):
         text = '## Kiểm tra Sentry\n\n' + disposition + '\n'
@@ -320,7 +307,7 @@ class DraftGate(unittest.TestCase):
         (cls.root / 'evidence').mkdir(parents=True)
         (cls.root / 'evidence' / 'both.txt').write_text('before: 7 messages\nafter: 3 messages\n')
         (cls.root / 'evidence' / 'words.txt').write_text('before after\n')
-        cls.cd = load_check_draft()
+        cls.cd = TsModule('check_draft')
 
     @classmethod
     def tearDownClass(cls):

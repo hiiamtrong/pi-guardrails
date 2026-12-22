@@ -5,12 +5,13 @@ import subprocess
 import tempfile
 import unittest
 import sys
-from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import consumer_impact
 import pipeline_ui
+from ts_bridge import TsModule
+
+consumer_impact = TsModule('consumer_impact')
 
 HEAD = 'a' * 40
 REV = 'b' * 40
@@ -117,15 +118,9 @@ class ConsumerImpact(unittest.TestCase):
         self.assertTrue(any('identify consumer' in e for e in self.check()))
 
     def test_unreadable_evidence_returns_an_error_instead_of_crashing(self):
-        original = pathlib.Path.read_text
-
-        def read(path, *args, **kwargs):
-            if path.name == 'web.txt':
-                raise PermissionError('denied')
-            return original(path, *args, **kwargs)
-
-        with mock.patch.object(pathlib.Path, 'read_text', read):
-            self.assertTrue(any('could not be read' in e for e in self.check()))
+        (self.base / 'web.txt').chmod(0)
+        self.addCleanup((self.base / 'web.txt').chmod, 0o644)
+        self.assertTrue(any('could not be read' in e for e in self.check()))
 
     def test_evidence_must_be_within_pr_and_match_both_revisions(self):
         (self.base / 'web.txt').write_text('Producer head: old\n')

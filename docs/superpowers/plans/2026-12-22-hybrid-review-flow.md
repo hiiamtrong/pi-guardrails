@@ -127,6 +127,15 @@ Review fixes on top of Increment 2 (each with a regression test):
 
 User decision (2026-12-22): commit each shippable increment. No push.
 
+### Increment 4a: draft checks ported (done, green)
+
+- `src/gates/{check_draft,consumer_impact,local_paths}.ts` hold the checks. The old `.py` names are node launchers, so project steps and `post_guard` keep calling them.
+- `ts_bridge.py` lets the existing Python tests call the TypeScript exports.
+- Parity: `check_draft` on 1090 runs over real drafts (full and `--step 04`), 0 output or exit-code differences.
+- A payload of the wrong shape still stops the post (exit 2), with a test.
+- Still open in Increment 4: `build_payload`, `post_guard`, `review_board`.
+- Tests: `npm test` 661/0, pytest 317 pass, 1 skip with `python3.12` on PATH.
+
 ### Pre-existing issues confirmed not caused by this work
 
 - `npm run typecheck` is red on the untouched baseline too: 27 `TS7006` implicit-`any` errors in `packages/claude-memory/index.ts`, which this work does not modify and which enters the typecheck through pre-existing import chains (`extensions/review-pipeline.ts` and others). Verified by stashing all changes and re-running typecheck on the clean tree: same 27 errors. Out of scope; not fixed.

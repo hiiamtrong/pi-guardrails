@@ -7,6 +7,8 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from ts_bridge import TsModule
 # What swag-openim's pipeline.json declares: the engine itself names no service.
 OPENIM = {'crossByExt': {'.go': r'(SwagServerClient|swag_server|swagServer|send/validate|webhooks/(afterSend|sendFailed|shareFailed|shareDeliveryCompleted))'},
           'crossDirs': r'^internal/infrastructure/client/'}
@@ -65,8 +67,7 @@ class DraftDefTest(unittest.TestCase):
             (wt / 'f').write_text(source)
             git(wt, 'add', '-A')
             git(wt, 'commit', '-qm', 'x')
-            sys.path.insert(0, str(HERE))
-            import check_draft
+            check_draft = TsModule('check_draft')
             return subprocess.run(['git', '-C', str(wt), 'grep', '-q', '-P', check_draft.source_def(name), 'HEAD']).returncode == 0
 
     def test_a_python_def_a_go_func_and_a_go_method_are_all_definitions(self):

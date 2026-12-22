@@ -108,7 +108,7 @@ pi -p --no-session -ne -e builtin:codemode -e ./extensions/github-write-confirm.
 `packages/` holds three standalone Pi extensions that keep their own `package.json`:
 
 - **`claude-memory`** is registered by this package. It stores durable memory topics for Pi (see its README).
-- **`lazy-tools`** loads tool schemas on demand. It is not registered here: add `./packages/lazy-tools/index.ts` to `pi.extensions` to enable it. Test with `npm run test:lazy-tools` (needs Bun).
+- **`lazy-tools`** loads tool schemas on demand. It is not registered here: add `./packages/lazy-tools/index.ts` to `pi.extensions` to enable it. Test with `npm run test:lazy-tools` (needs Bun). To choose which tools are active when a session starts, create `~/.pi/agent/lazy-tools.json` (set `PI_LAZY_TOOLS_CONFIG` for another path) with `{ "defaultTools": ["read", "bash", "edit", "write", "skill_search"] }`. The list replaces the built-in one, `lazy_tool_search` is always added, and names that are not registered are skipped.
 - **`mcp-bridge`** connects MCP servers as Pi tools. It is not registered here and needs `npm install` inside `packages/mcp-bridge` first.
 
 ## Install

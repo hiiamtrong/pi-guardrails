@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { findMatchingTools, type SearchableTool } from "./match";
 
 export { findMatchingTools } from "./match";
@@ -8,7 +11,10 @@ type ToolSearchParams = {
   limit?: number;
 };
 
+type UI = { notify: (message: string, level: "info" | "warning") => void };
+
 type ExtensionContext = {
+  ui?: UI;
   hasUI: boolean;
   mode: "tui" | "rpc" | "json" | "print";
 };
@@ -56,12 +62,7 @@ type ExtensionAPI = {
 };
 
 export function shouldUseLazyTools(ctx: ExtensionContext): boolean {
-  const runtime = globalThis as unknown as {
-    process?: { env?: Record<string, string | undefined> };
-  };
-  return (
-    ctx.mode === "tui" || runtime.process?.env?.PI_LAZY_TOOLS_FORCE === "1"
-  );
+  return ctx.mode === "tui" || process.env.PI_LAZY_TOOLS_FORCE === "1";
 }
 
 export const LOADER_TOOL = "lazy_tool_search";
@@ -83,12 +84,27 @@ export function formatSearchResult(matches: string[], added: string[]): string {
   return `${prefix}: ${added.length === 0 ? matches.join(", ") : added.join(", ")}. Call the required tool directly now; do not search again or report it unavailable unless its actual tool result reports an error.`;
 }
 
+// The file replaces the built-in list. The loader always stays so other tools remain reachable.
+function startupTools(ui?: UI): string[] {
+  const path = process.env.PI_LAZY_TOOLS_CONFIG ?? join(homedir(), ".pi", "agent", "lazy-tools.json");
+  try {
+    const { defaultTools } = JSON.parse(readFileSync(path, "utf8"));
+    if (!Array.isArray(defaultTools) || !defaultTools.every((name) => typeof name === "string"))
+      throw new Error("defaultTools must be an array of tool names");
+    return [...new Set([LOADER_TOOL, ...defaultTools])];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      ui?.notify(`Ignoring ${path}: ${(error as Error).message}`, "warning");
+    return DEFAULT_ACTIVE_TOOLS;
+  }
+}
+
 export default function lazyTools(pi: ExtensionAPI): void {
   let initialPrunePending = true;
 
-  const reset = (): void => {
+  const reset = (ui?: UI): void => {
     const registered = new Set(pi.getAllTools().map(({ name }) => name));
-    pi.setActiveTools(DEFAULT_ACTIVE_TOOLS.filter((name) => registered.has(name)));
+    pi.setActiveTools(startupTools(ui).filter((name) => registered.has(name)));
   };
 
   pi.registerTool({
@@ -143,7 +159,7 @@ export default function lazyTools(pi: ExtensionAPI): void {
     description: "Show, reset, or disable lazy tool loading for this session",
     handler: async (args, ctx) => {
       const action = args.trim() || "status";
-      if (action === "reset") reset();
+      if (action === "reset") reset(ctx.ui);
       else if (action === "all") {
         pi.setActiveTools(pi.getAllTools().map(({ name }) => name));
       } else if (action !== "status") {
@@ -159,11 +175,11 @@ export default function lazyTools(pi: ExtensionAPI): void {
 
   pi.on("session_start", (_event, ctx) => {
     initialPrunePending = shouldUseLazyTools(ctx);
-    if (initialPrunePending) reset();
+    if (initialPrunePending) reset(ctx.ui);
   });
   pi.on("before_agent_start", (_event, ctx) => {
     if (!initialPrunePending || !shouldUseLazyTools(ctx)) return;
-    reset();
+    reset(ctx.ui);
     initialPrunePending = false;
   });
 }

@@ -1,10 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import lazyTools, {
   formatSearchResult,
   shouldUseLazyTools,
   TOOL_LOADING_GUIDELINES,
 } from "./index";
 import { findMatchingTools } from "./match";
+
+const configPath = join(mkdtempSync(join(tmpdir(), "lazy-tools-")), "lazy-tools.json");
+process.env.PI_LAZY_TOOLS_CONFIG = configPath;
 
 const tools = [
   {
@@ -189,5 +195,42 @@ describe("formatSearchResult", () => {
     expect(formatSearchResult(["ctx_execute"], [])).toBe(
       "Matching tools already active: ctx_execute. Call the required tool directly now; do not search again or report it unavailable unless its actual tool result reports an error.",
     );
+  });
+});
+
+describe("startup tool list file", () => {
+  const registered = ["lazy_tool_search", "read", "bash", "memory_search", "ctx_execute"];
+  const start = (content) => {
+    if (content !== undefined) writeFileSync(configPath, content);
+    const handlers = {};
+    const warnings = [];
+    let active = registered;
+    lazyTools({
+      registerTool: () => {},
+      registerCommand: () => {},
+      on: (event, handler) => { handlers[event] = handler; },
+      getAllTools: () => registered.map((name) => ({ name, description: "" })),
+      getActiveTools: () => active,
+      setActiveTools: (names) => { active = names; },
+    });
+    handlers.session_start({}, { mode: "tui", hasUI: true, ui: { notify: (message) => warnings.push(message) } });
+    return { active, warnings };
+  };
+
+  test("uses the built-in list without a file", () => {
+    expect(start()).toEqual({ active: ["lazy_tool_search", "read", "bash"], warnings: [] });
+  });
+
+  test("replaces the list, keeps the loader and skips unknown names", () => {
+    const content = JSON.stringify({ defaultTools: ["memory_search", "nope", "memory_search"] });
+    expect(start(content)).toEqual({ active: ["lazy_tool_search", "memory_search"], warnings: [] });
+  });
+
+  test("warns and uses the built-in list when the file is invalid", () => {
+    for (const content of ["{", "{}", '{"defaultTools":"read"}', '{"defaultTools":[1]}']) {
+      const { active, warnings } = start(content);
+      expect(active).toEqual(["lazy_tool_search", "read", "bash"]);
+      expect(warnings).toHaveLength(1);
+    }
   });
 });

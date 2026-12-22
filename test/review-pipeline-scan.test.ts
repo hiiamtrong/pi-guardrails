@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 
 import { scanExpected } from "../review-pipeline/src/scan/scan_expected.ts";
 import { formatRows, scanTriggers } from "../review-pipeline/src/scan/scan_triggers.ts";
-import { DEFAULTS, loadTriggers, pyRegex } from "../review-pipeline/src/scan/triggers_config.ts";
+import { loadTriggers, pyRegex } from "../review-pipeline/src/scan/triggers_config.ts";
 
 function repo(t: TestContext, base: Record<string, string>, head: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), "rv-scan-"));
@@ -142,12 +142,6 @@ test("a soft delete set to an empty value is not a delete, however it is spaced"
   const { delete: rx } = loadTriggers("");
   for (const line of ["is_deleted = False", "deleted_at=None", "is_deleted =   false", "soft_delete_flag = 0"]) assert.ok(!rx.test(line), line);
   for (const line of ["is_deleted = True", "deleted_at = utcnow()", "is_deleted =  Falsey"]) assert.ok(rx.test(line), line);
-});
-
-test("the defaults match the ones check_draft.py still reads from Python", () => {
-  const script = "import json, sys; sys.path.insert(0, sys.argv[1]); import triggers_config as tc; print(json.dumps(tc.DEFAULTS))";
-  const engine = join(import.meta.dirname, "..", "review-pipeline");
-  assert.deepEqual(JSON.parse(execFileSync("python3", ["-B", "-c", script, engine], { encoding: "utf8" })), DEFAULTS);
 });
 
 // Fault injection: a git that fails only on `grep`, so the checks after `git diff` and `git show` can be reached and their error path tested.

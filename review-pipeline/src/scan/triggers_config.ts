@@ -1,4 +1,4 @@
-// The words the step 04 triggers look for. check_draft.py still reads triggers_config.py, so the defaults live in both until it is ported.
+// The words the step 04 triggers look for; pipeline.json "triggers" overrides them per project.
 // A repo adds its own words under `triggers` in pipeline.json, written in Python regex syntax.
 
 const SOURCE_EXT = ["py", "go", "ts", "tsx", "js", "jsx", "mjs", "cjs", "java", "kt", "scala", "rs", "rb", "php", "cs", "swift", "c", "cc", "cpp", "h", "hpp", "sql"];

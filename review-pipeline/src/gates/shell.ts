@@ -13,9 +13,9 @@ export function main(body: (args: string[]) => number) {
   try {
     process.exitCode = body(process.argv.slice(2));
   } catch (error) {
-    if (!(error instanceof Stop)) throw error;
-    console.error(error.message);
-    process.exitCode = error.code;
+    // A crash is "the gate could not run" (2), never a verdict: 1 means FAIL, or unseen comments.
+    console.error(error instanceof Stop ? error.message : error);
+    process.exitCode = error instanceof Stop ? error.code : 2;
   }
 }
 

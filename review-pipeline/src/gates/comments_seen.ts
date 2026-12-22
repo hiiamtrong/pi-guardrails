@@ -21,7 +21,7 @@ main(([, pr, mode, file]) => {
   ];
   const id = (row: string) => row.split("\t")[0]!;
   if (mode === "--ids") {
-    console.log(out.map(id).sort(byBytes).join("\n"));
+    if (out.length) console.log(out.map(id).sort(byBytes).join("\n"));
     return 0;
   }
   if (mode === "--unseen") {
@@ -33,6 +33,6 @@ main(([, pr, mode, file]) => {
     return 1;
   }
   const afterKind = (row: string) => row.slice(row.indexOf(":") + 1);
-  console.log(out.sort((a, b) => byBytes(afterKind(a), afterKind(b)) || byBytes(a, b)).join("\n"));
+  if (out.length) console.log(out.sort((a, b) => byBytes(afterKind(a), afterKind(b)) || byBytes(a, b)).join("\n"));
   return 0;
 });

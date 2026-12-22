@@ -114,7 +114,7 @@ main(([toolsDir, pr]) => {
     return spawn(log, "python3.12", [check, `${evid}/consumer-impact.json`, "--head", head, "--wt", wt, "--changed", changed, ...(required ? ["--required"] : [])]);
   });
   gate("03", "runs", (log) => {
-    const found = existsSync(evid) ? readdirSync(evid).filter((file) => /^runs.*\.txt$/.test(file)).sort(byBytes) : [];
+    const found = existsSync(evid) ? readdirSync(evid).filter((file) => /^runs.*\.txt$/.test(file)).sort(new Intl.Collator("en").compare) : []; // locale order, as the shell glob gave: check_runs reads the last trial
     const logs = found.length ? found.map((file) => `${evid}/${file}`) : [`${evid}/runs*.txt`];
     return python(log, "check_runs.py", ["--head", head, "--changed", changed, ...logs]);
   });

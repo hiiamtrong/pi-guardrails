@@ -9,7 +9,7 @@ main(([, pr]) => {
   const file = `${work}/head.sha`;
   if (!statSync(file, { throwIfNoEntry: false })?.size) return 0;
   const repo = need("REPO");
-  if (!pinReviewer("ignore")) return 0;
+  if (!process.env.REVIEWER || !pinReviewer("ignore")) return 0;
   const now = run("gh", ["api", `repos/${repo}/pulls/${pr}`, "--jq", ".head.sha"], "ignore");
   if (now.code !== 0 || !now.out) return 0;
   const then = readFileSync(file, "utf8").replace(/\n+$/, "");

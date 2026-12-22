@@ -788,6 +788,28 @@ esac
         self.assertIn('aaaaaaaaaa', done.stderr)
         self.assertEqual(json.loads((self.work / 'events.jsonl').read_text().splitlines()[-1])['state'], 'note')
 
+    def script(self, name, *args, without=()):
+        env = {'RV': self.rv, 'PATH': f'{self.rv}/bin:{NODE_DIR}:/usr/bin:/bin', 'REPO': 'o/r', 'REVIEWER': 'r', 'FAKE_HEAD': ''}
+        env = {k: v for k, v in env.items() if k not in without}
+        return subprocess.run(['/bin/bash', str(HERE / name), '9', *args], env=env, capture_output=True, text=True)
+
+    def test_a_head_check_without_a_reviewer_says_nothing(self):
+        (self.work / 'head.sha').write_text('a' * 40 + '\n')
+        done = self.script('check_head.sh', without=('REVIEWER',))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '', ''))
+
+    def test_a_pr_without_comments_lists_nothing(self):
+        for mode in (['--ids'], []):
+            done = self.script('comments_seen.sh', *mode)
+            self.assertEqual((done.returncode, done.stdout), (0, ''), done.stderr)
+
+    def test_a_crash_is_not_reported_as_unseen_comments(self):
+        seen = pathlib.Path(self.rv, 'seen')
+        seen.write_text('')
+        seen.chmod(0)
+        done = self.script('comments_seen.sh', '--unseen', str(seen))
+        self.assertEqual(done.returncode, 2, done.stderr)
+
     def test_done_stops_too_so_a_gate_does_not_pass_on_the_old_head(self):
         (self.work / 'head.sha').write_text('a' * 40 + '\n')
         self.assertEqual(self.run_step('done', '03', 'b' * 40).returncode, 5)

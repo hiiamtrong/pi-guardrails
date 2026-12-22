@@ -343,7 +343,8 @@ export function readPolicy(rules: string[]): Policy {
         policy.gates = value as string[];
       else if (key === "impactSections" && Number.isInteger(value) && (value as number) > 0) policy.impactSections = value as number;
       else if (key === "draftCheck" && typeof value === "string" && /^[\w.-]+$/.test(value)) policy.draftCheck = value;
-      else if (key === "authorPattern" && typeof value === "string" && validPattern(value)) policy.authorPattern = value;
+      // `[[:digit:]]` is valid JavaScript and Python with another meaning, so gate 00 would pass the wrong authors.
+      else if (key === "authorPattern" && typeof value === "string" && validPattern(value) && !value.includes("[:")) policy.authorPattern = value;
       else if (key === "baseBranch" && typeof value === "string" && /^[\w][\w./-]*$/.test(value)) policy.baseBranch = value;
       else if (key === "triggers" && value !== null && typeof value === "object" && !Array.isArray(value))
         policy.triggers = { ...policy.triggers, ...(value as Record<string, unknown>) };

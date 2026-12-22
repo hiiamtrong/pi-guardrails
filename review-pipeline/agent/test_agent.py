@@ -59,6 +59,10 @@ out.mkdir(parents=True, exist_ok=True)
 (out / f'{sys.argv[1]}.review.json').write_text('{"event": "APPROVE"}')
 '''
 
+# Runs one call into src/agent/checkout.ts.
+CHECKOUT = ['--experimental-strip-types', '--no-warnings', '--input-type=module', '-e',
+            f'const {{ checkout, removePrWorktrees }} = await import("{HERE.parent}/src/agent/checkout.ts"); eval(process.argv[1])']
+
 POST_URL = 'https://github.com/o/r/pull/9901'
 HEAD, OLD = 'a' * 40, 'b' * 40
 
@@ -77,22 +81,145 @@ class AgentScripts(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    @unittest.skipUnless(shutil.which('flock'), 'flock is in the agent image, not in macOS')
     def test_two_checkouts_of_one_directory_wait_for_each_other(self):
         script = self.root / 'two.sh'
         script.write_text(f'''#!/bin/bash
 set -eu
-. {HERE}/lib.sh
 for round in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  checkout {self.root}/checkout {self.origin} reviewer develop & p1=$!
-  checkout {self.root}/checkout {self.origin} reviewer develop & p2=$!
+  node "$@" & p1=$!
+  node "$@" & p2=$!
   wait $p1
   wait $p2
 done
 ''')
-        result = run(['bash', str(script)])
+        env = {}
+        if not shutil.which('flock'):
+            # macOS has no flock(1). Given a descriptor number it only makes this one system call, so the lock here is a real one.
+            flock = self.root / 'lock-bin/flock'
+            flock.parent.mkdir()
+            flock.write_text('#!/usr/bin/env python3\nimport fcntl, sys\nfcntl.flock(int(sys.argv[1]), fcntl.LOCK_EX)\n')
+            flock.chmod(0o755)
+            env = {'PATH': f'{flock.parent}:{os.environ["PATH"]}'}
+        result = run(['bash', str(script), *CHECKOUT, f'checkout("{self.root}/checkout", "{self.origin}", "reviewer", "develop")'], env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(git(self.root / 'checkout', 'remote', 'get-url', 'origin').stdout.strip(), str(self.origin))
+
+    def pod(self, **extra):
+        """A pod for run_review.sh: fake pi, gh, curl, timeout and flock. Only git is real, reading the fixture origin."""
+        home, checkout, bin_dir = self.root / 'pod-home', self.root / 'pod-co', self.root / 'pod-bin'
+        rules = home / '.pi/agent/review-pipeline/projects' / str(checkout).replace('/', '-')
+        (rules / 'steps').mkdir(parents=True)
+        (rules / 'pipeline.json').write_text('{"baseBranch": "develop"}')
+        (checkout / 'reports/reviews/tools').mkdir(parents=True)
+        status = checkout / 'reports/reviews/tools/pipeline_status.sh'
+        status.write_text('#!/bin/sh\necho "00 intake FAIL for $1"\necho "to stderr" >&2\nexit 1\n')
+        status.chmod(0o755)
+        sessions = home / '.pi/agent/sessions/x'
+        sessions.mkdir(parents=True)
+        for name, days in (('old.jsonl', 16), ('new.jsonl', 14)):
+            (sessions / name).write_text('s')
+            when = (sessions / name).stat().st_mtime - days * 86400 - 60
+            os.utime(sessions / name, (when, when))
+        bin_dir.mkdir()
+        fakes = {
+            'flock': 'exit 0',
+            'timeout': 'echo "$1" > "$POD/timeout"; shift; exec "$@"',
+            'curl': 'printf "%s" "${CURL_CODE:-200}"',
+            'pi': 'printf "%s\\n" "$@" > "$POD/pi-args"; env > "$POD/pi-env"; echo from-pi; echo pi-error >&2\n'
+                  'git -C "$PWD" worktree add -q --detach "$POD/swag-pr-10" HEAD; exit "${PI_RC:-0}"',
+            'gh': 'case "$*" in\n  "api -i user") printf "X-OAuth-Scopes: ${SCOPES:-}\\r\\n" ;;\n  "auth setup-git"*) ;;\n'
+                  '  "auth token -u "*) [ -z "${GH_WRONG:-}" ] || { echo other; exit 0; }\n'
+                  '    sed -n "s/^ *oauth_token: //p" "$GH_CONFIG_DIR/hosts.yml" | head -1 ;;\nesac',
+        }
+        for name, body in fakes.items():
+            (bin_dir / name).write_text(f'#!/bin/sh\n{body}\n')
+            (bin_dir / name).chmod(0o755)
+        rewrite = self.root / 'gitconfig'
+        rewrite.write_text(f'[url "{self.origin}"]\n\tinsteadOf = https://github.com/o/r.git\n')
+        cfg = self.root / 'pod-projects.json'
+        cfg.write_text(json.dumps({'p': {'repo': 'o/r', 'reviewer': 'bob', 'tokenVar': 'T_BOB', 'dir': str(checkout)}}))
+        env = {'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'HOME': str(home), 'TMPDIR': str(self.root), 'POD': str(self.root), 'PROJECTS': str(cfg),
+               'GIT_CONFIG_GLOBAL': str(rewrite), 'T_BOB': 'tok-bob', 'OPENCODE_API_KEY': 'oc', 'MODEL': '', 'CLAUDE_CODE_OAUTH_TOKEN': '',
+               'CLAUDE_CREDENTIALS_B64': '', 'ANTHROPIC_API_KEY': 'leak', 'GH_TOKEN': 'leak', 'RV_AGENT_TIMEOUT': '', **extra}
+        return env, home, checkout
+
+    def review(self, env, *args):
+        return run(['bash', str(HERE / 'run_review.sh'), *(args or ('p', '10'))], env=env, stdin=subprocess.DEVNULL, timeout=60)
+
+    def test_a_review_run_records_the_gates_and_ends_with_the_exit_code_of_pi(self):
+        env, home, checkout = self.pod(PI_RC='7', SCOPES='repo, gist')
+        result = self.review(env)
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        evidence = checkout / 'reports/reviews/evidence/10'
+        self.assertEqual(sorted((evidence / 'agent.log').read_text().splitlines()), ['from-pi', 'pi-error'])
+        self.assertIn('from-pi', result.stdout)
+        status = (evidence / 'auto-status.txt').read_text().splitlines()
+        self.assertRegex(status[0], r'^project=p pr=10 rc=7 finished=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        self.assertEqual(sorted(status[1:]), ['00 intake FAIL for 10', 'to stderr'])
+        self.assertFalse((self.root / 'swag-pr-10').exists())
+        self.assertEqual([p.name for p in (home / '.pi/agent/sessions/x').iterdir()], ['new.jsonl'])
+        self.assertEqual((self.root / 'timeout').read_text(), '4800\n')
+        args = (self.root / 'pi-args').read_text().splitlines()
+        self.assertEqual(args[:5], ['-p', '--model', 'router', '--append-system-prompt', '/opt/agent/AGENTS.md'])
+        self.assertIn('link=https://github.com/o/r/pull/10', args[5])
+        seen = dict(line.split('=', 1) for line in (self.root / 'pi-env').read_text().splitlines() if '=' in line)
+        self.assertNotIn('ANTHROPIC_API_KEY', seen)
+        self.assertNotIn('GH_TOKEN', seen)
+        self.assertEqual(seen['GH_CONFIG_DIR'], str(self.root / 'gh'))
+        self.assertEqual(seen['PI_AUTO_ROUTER_CONFIG'], '/opt/agent/auto-router.json')
+        hosts = self.root / 'gh/hosts.yml'
+        self.assertEqual(hosts.read_text(), 'github.com:\n    user: bob\n    oauth_token: tok-bob\n    git_protocol: https\n'
+                                            '    users:\n        bob:\n            oauth_token: tok-bob\n')
+        self.assertEqual(hosts.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((evidence / 'agent.log').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(git(checkout, 'config', 'identity.guard.user').stdout.strip(), 'bob')
+        self.assertIn('có quyền ghi (repo, gist)', result.stderr)
+
+    def test_a_review_run_checks_out_the_projects_it_needs_too(self):
+        env, home, checkout = self.pod()
+        other = self.root / 'other-co'
+        cfg = json.loads(pathlib.Path(env['PROJECTS']).read_text())
+        cfg['p']['needs'] = ['q']
+        cfg['q'] = {'repo': 'o/r', 'reviewer': 'ann', 'dir': str(other)}
+        pathlib.Path(env['PROJECTS']).write_text(json.dumps(cfg))
+        rules = home / '.pi/agent/review-pipeline/projects' / str(other).replace('/', '-')
+        rules.mkdir(parents=True)
+        (rules / 'pipeline.json').write_text('{}')
+        result = self.review(env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(git(other, 'config', 'identity.guard.user').stdout.strip(), 'ann')
+        self.assertEqual(git(other, 'rev-parse', 'HEAD').stdout, git(self.origin, 'rev-parse', 'develop').stdout)
+
+    def test_a_review_run_writes_the_claude_login_once(self):
+        env, home, _ = self.pod(MODEL='claude-bridge/x', CLAUDE_CREDENTIALS_B64='eyJhIjogMX0=', OPENCODE_API_KEY='')
+        (home / '.claude').mkdir()
+        (home / '.claude/.claude.json').write_text('{broken')
+        result = self.review(env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        login = home / '.claude/.credentials.json'
+        self.assertEqual(login.read_text(), '{"a": 1}')
+        self.assertEqual(login.stat().st_mode & 0o777, 0o600)
+        self.assertFalse((home / '.claude/.claude.json').exists())
+
+    def test_a_review_run_stops_before_pi_when_it_cannot_review(self):
+        for label, extra, args, code, text in (
+            ('PR not a number', {}, ('p', '1x'), 2, "PR phải là số, nhận được '1x'"),
+            ('unknown project', {}, ('nope', '10'), 2, "không có project 'nope'"),
+            ('no GitHub token', {'T_BOB': ''}, (), 3, 'T_BOB trống'),
+            ('claude model, no login', {'MODEL': 'claude-bridge/x'}, (), 3, 'cần CLAUDE_CODE_OAUTH_TOKEN'),
+            ('no opencode key', {'OPENCODE_API_KEY': ''}, (), 3, 'cần OPENCODE_API_KEY'),
+            ('opencode key refused', {'CURL_CODE': '401'}, (), 3, 'bị từ chối (401)'),
+            ('login is not JSON', {'CLAUDE_CREDENTIALS_B64': 'bm90IGpzb24='}, (), 3, 'không giải mã ra JSON'),
+            ('token not read back', {'GH_WRONG': '1'}, (), 3, 'không đọc lại được token của bob'),
+        ):
+            with self.subTest(label):
+                env, home, _ = self.pod(**extra)
+                result = self.review(env, *args)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertIn(text, result.stderr)
+                self.assertFalse((self.root / 'pi-args').exists())
+                for name in ('pod-home', 'pod-co', 'pod-bin'):
+                    shutil.rmtree(self.root / name)
 
     def test_image_build_excludes_nested_worktrees(self):
         home = self.root / 'home'
@@ -122,7 +249,7 @@ done
         for pr in (10, 100):
             git(main, 'worktree', 'add', '-q', '--detach', str(self.root / f'swag-pr-{pr}'), 'origin/develop')
         (main / 'reports').mkdir()
-        result = run(['bash', '-c', f'. {HERE}/lib.sh; remove_pr_worktrees {main} 10'])
+        result = run(['node', *CHECKOUT, f'removePrWorktrees("{main}", "10")'])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.root / 'swag-pr-10').exists())
         self.assertTrue((self.root / 'swag-pr-100').exists())

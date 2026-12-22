@@ -99,6 +99,8 @@ test("a construct JavaScript cannot reproduce stops the run instead of changing 
 
 test("an open repetition JavaScript would read as literal text still repeats", () => {
   assert.match("axxb", pyRegex("ax{,}b"));
+  // Python reads `a{,}` as `a{0,}`: one match of all three a's, not a literal brace.
+  assert.equal("aaa".match(pyRegex("a{,}"))?.[0], "aaa");
 });
 
 const triggers = async (wt: string) => formatRows(await scanTriggers(wt, "HEAD~1", "HEAD"));

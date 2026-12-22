@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -25,11 +26,17 @@ function guard(jev: Record<string, number> | Error, reviewerScript: string) {
   writeFileSync(reviewer, `#!/bin/sh\n${reviewerScript}\n`);
   chmodSync(reviewer, 0o755);
   process.env.PI_COMMENT_REVIEWER_EXECUTABLE = reviewer;
+  const config = join(dir, "comment-guard.json");
+  process.env.PI_COMMENT_GUARD_CONFIG = config;
   let handler: (event: unknown, ctx: unknown) => Promise<{ block: true; reason: string } | undefined>;
   commentGuard({ on: (_event: string, h: typeof handler) => (handler = h) });
   return {
     write: (content: string) => handler({ toolName: "write", input: { path: "src/upload.ts", content } }, { cwd: dir }),
     jevCalls: () => jevCalls,
+    dir,
+    allow: (projectAllowlist: unknown) => writeFileSync(config, JSON.stringify({ projectAllowlist })),
+    writeAt: (path: string, cwd = dir) =>
+      handler({ toolName: "write", input: { path, content: commented } }, { cwd }),
   };
 }
 
@@ -349,4 +356,45 @@ test("sends only nearby context from large files", () => {
   });
   assert.match(candidate ?? "", /compatibility rationale/);
   assert.ok((candidate?.length ?? 0) < 1_000);
+});
+
+test("skips review only for files inside an allowlisted project", async () => {
+  const g = guard(CONFIDENT_REJECT, "exit 1");
+  const project = join(g.dir, "project");
+  mkdirSync(project);
+  mkdirSync(join(g.dir, "outside"));
+  symlinkSync(join(g.dir, "outside"), join(project, "link"));
+  g.allow([project]);
+
+  assert.equal(await g.writeAt("src/new/a.ts", project), undefined);
+  assert.equal(await g.writeAt(join(project, "a.ts")), undefined);
+  assert.equal(await g.writeAt("@project/a.ts"), undefined);
+  assert.equal(g.jevCalls(), 0);
+
+  for (const path of ["project-other/a.ts", "project/../a.ts", "project/link/a.ts", "a.ts"])
+    assert.equal((await g.writeAt(path))?.block, true, path);
+  assert.equal((await g.writeAt("~/a.ts", project))?.block, true);
+});
+
+test("an allowlisted project covers its linked git worktrees", async () => {
+  const g = guard(CONFIDENT_REJECT, "exit 1");
+  const project = join(g.dir, "project");
+  const worktree = join(g.dir, "worktree");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.hooksPath=/dev/null", ...args], { stdio: "ignore" });
+  git("init", project);
+  git("-C", project, "commit", "--allow-empty", "-m", "init");
+  git("-C", project, "worktree", "add", worktree);
+
+  assert.equal((await g.writeAt("src/a.ts", worktree))?.block, true);
+  g.allow([project]);
+  assert.equal(await g.writeAt("src/a.ts", worktree), undefined);
+});
+
+test("keeps reviewing when the allowlist is unusable", async () => {
+  const g = guard(CONFIDENT_REJECT, "exit 1");
+  for (const entries of ["not-an-array", [".", "", 1]]) {
+    g.allow(entries);
+    assert.equal((await g.writeAt("a.ts"))?.block, true, JSON.stringify(entries));
+  }
 });

@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { editsOf } from "./edits.ts";
 import { askNoul } from "./jev.ts";
 
@@ -342,6 +343,66 @@ export function extractReviewCandidate(
   return candidate || undefined;
 }
 
+function expandHome(path: string): string {
+  return path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+}
+
+// Follows symlinks even when the file, or its folder, does not exist yet.
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(realPath(parent), basename(path));
+  }
+}
+
+// A linked worktree lives outside its project folder, so match it by its main checkout.
+function mainCheckout(file: string): string | undefined {
+  let dir = dirname(file);
+  while (!statSync(dir, { throwIfNoEntry: false }) && dir !== dirname(dir)) dir = dirname(dir);
+  try {
+    const gitDir = execFileSync("git", ["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return basename(gitDir) === ".git" ? realPath(dirname(gitDir)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Read from the user's home only, so a repository cannot exempt itself.
+function projectAllowlist(ctx: ExtensionContext): string[] {
+  const configPath =
+    process.env.PI_COMMENT_GUARD_CONFIG ?? join(homedir(), ".pi", "agent", "comment-guard.json");
+  try {
+    const entries: unknown = JSON.parse(readFileSync(configPath, "utf8")).projectAllowlist ?? [];
+    if (!Array.isArray(entries)) throw new Error("projectAllowlist must be an array");
+    return entries
+      .filter((entry): entry is string => typeof entry === "string")
+      .map(expandHome)
+      .filter((entry) => isAbsolute(entry))
+      .map((entry) => realPath(resolve(entry)));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" && ctx.hasUI)
+      ctx.ui?.notify?.(`Ignoring ${configPath}: ${(error as Error).message}`, "warning");
+    return [];
+  }
+}
+
+function isAllowlisted(path: string, ctx: ExtensionContext): boolean {
+  const projects = projectAllowlist(ctx);
+  if (!projects.length) return false;
+  // Pi's file tools drop a leading `@` and expand `~` before writing.
+  const file = realPath(resolve(ctx.cwd, expandHome(path.replace(/^@/, ""))));
+  const within = (target: string) =>
+    projects.some((project) => target === project || target.startsWith(join(project, sep)));
+  if (within(file)) return true;
+  const checkout = mainCheckout(file);
+  return checkout !== undefined && within(checkout);
+}
+
 function reviewPrompt(path: string, proposedText: string): string {
   return `You are the sole comment reviewer. Review only the proposed code change below for ${path}.
 
@@ -463,7 +524,7 @@ export default function (pi: ExtensionAPI): void {
 
     try {
       const proposedText = extractReviewCandidate(event, ctx.cwd);
-      if (!proposedText) return;
+      if (!proposedText || isAllowlisted(path, ctx)) return;
       const verdict = await review(path, proposedText, ctx);
       if (reviewerVerdict(verdict) === "APPROVE") return;
       return {

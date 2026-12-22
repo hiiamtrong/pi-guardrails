@@ -17,6 +17,18 @@ A Pi package with fourteen workflow and security extensions:
 - **`secret-guard`** replaces credentials with `<redacted:...>` in what you paste, in tool results, and in the payload sent to the provider.
 - **`lazy-skills`** hides skill descriptions from the system prompt to save context, and adds a `skill_search` tool that finds skills by capability keywords. It keeps `skill_search` active under `lazy-tools`.
 
+To skip comment review for some projects, list their folders in `~/.pi/agent/comment-guard.json` (set `PI_COMMENT_GUARD_CONFIG` for another path):
+
+```json
+{
+  "projectAllowlist": [
+    "~/Works/Personal/example-project"
+  ]
+}
+```
+
+A file inside a listed folder is written without any comment, suppression, or `from __future__` review, whichever folder Pi was started in. Git worktrees of a listed repository are covered too. Entries must be absolute or start with `~/`. The file is read on every write, so no reload is needed. A missing or invalid file keeps the review on.
+
 The GitHub write and identity gates fail closed when the required condition cannot be verified.
 
 ## GitHub write confirmation

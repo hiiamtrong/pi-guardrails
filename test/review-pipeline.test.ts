@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1187,6 +1188,20 @@ test("run_tests_rc.sh does not record a second row when run_pr_tests.sh already 
   }
 });
 
+test("run_pr_tests.sh reads the PR number from the head and the side worktree names, and from nothing else", () => {
+  const rv = mkdtempSync(join(tmpdir(), "rv-prn-"));
+  const tools = join(rv, "reports", "reviews", "tools");
+  mkdirSync(join(tools, "k3s"), { recursive: true });
+  writeFileSync(join(tools, "run_pr_tests.sh"), readFileSync(engineFile("run_pr_tests.sh")));
+  writeFileSync(join(tools, "k3s", "rv_k3s.sh"), `#!/bin/sh\necho "R0::pytest_rc=$3"\n`, { mode: 0o755 });
+  for (const [name, pr] of [["swag-pr-19372", "19372"], ["swag-pr-19372-main", "19372"], ["swag-pr-19372-trial2", "19372"], ["develop-2", "0"]]) {
+    const wt = join(rv, ".worktrees", name);
+    mkdirSync(wt, { recursive: true });
+    const result = spawnSync("sh", [join(tools, "run_pr_tests.sh"), `${wt}/`, "tests/x.py"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, K3S_SSH: "root@node", RV_BIN: "true" } });
+    assert.equal(result.stdout.trim(), `R0::pytest_rc=${pr}`, `${name}: ${result.stderr}`);
+  }
+});
+
 test("run_pr_tests.sh records a k3s failure once, with the checkout for the per-PR copy, and silences rv_k3s.sh", () => {
   const rv = mkdtempSync(join(tmpdir(), "rv-k3s-once-"));
   const tools = join(rv, "reports", "reviews", "tools");
@@ -1627,11 +1642,12 @@ esac
 exit 0
 `;
 
-function k3sNode(states: string[]) {
+function k3sNode(states: string[], name = "wt") {
   const dir = mkdtempSync(join(tmpdir(), "fake-node-"));
   writeFileSync(join(dir, "ssh"), FAKE_NODE, { mode: 0o755 });
   writeFileSync(join(dir, "states"), states.join("\n") + "\n");
-  const wt = mkdtempSync(join(tmpdir(), "wt-"));
+  const wt = join(mkdtempSync(join(tmpdir(), "wts-")), name);
+  mkdirSync(wt);
   writeFileSync(join(wt, "marker.txt"), "pr head");
   const engine = join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline");
   const run = (extraEnv: Record<string, string> = {}, pr = "19372", command = "echo hi") =>
@@ -1699,7 +1715,63 @@ test("rv_k3s.sh reuses the kept pod of the PR: no new pod, no setup, the tree sh
   assert.doesNotMatch(calls, /create -f -|delete pod|bash -s|ctr images/);
   assert.equal((calls.match(/get pod/g) ?? []).length, 1, "one probe, no queue polling");
   assert.match(calls, /find \. -mindepth 1 -maxdepth 1 ! -name \.venv -exec rm -rf \{\} \+ && tar -xz -o -C \/usr\/src\/app/);
-  assert.match(readFileSync(join(node.dir, "run.sh"), "utf8"), /cd \/usr\/src\/app\nexec 2>&1\npython -m compileall -q -j 0 -o 0 swag libs tests >\/dev\/null 2>&1 \|\| true\npython -m pytest tests\/x\.py\n$/);
+  assert.match(readFileSync(join(node.dir, "run.sh"), "utf8"), /cd \/usr\/src\/app\nexec 2>&1\npython -m compileall -q -j 0 -o 0 swag libs tests >\/dev\/null 2>&1 \|\| true\n/);
+  // stores given by URL start every run empty, as the containers the tests would start themselves do
+  assert.match(readFileSync(join(node.dir, "run.sh"), "utf8"), /\[ -z "\$\{TEST_MONGO_URL:-\}" \] \|\| python - <<'RESET' \|\| \{.*exit 125; \}\n[\s\S]*flushall[\s\S]*\nRESET\npython -m pytest tests\/x\.py\n$/);
+});
+
+test("resetting a reused pod empties the template, worker databases, Redis and Mongo before each run", () => {
+  const conf = readFileSync(join(process.cwd(), "review-pipeline/k3s/profiles/swag-server.conf"), "utf8");
+  const reset = conf.match(/python - <<'RESET'.*\n([\s\S]*?)\nRESET/)?.[1];
+  assert.ok(reset);
+  const check = `
+import re, sys, types
+state = {'swag_test': {}, 'swag_tpl_test': {'old': 1}, 'swag_gw0_test': {'old': 1}, 'redis': {'old': 1}, 'mongo': {'old': 1}}
+class DB:
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def execute(self, sql):
+        if sql.startswith('SELECT'): return self
+        if sql.startswith('DROP DATABASE'):
+            name = re.search(r'(swag_(?:gw[0-9]+|tpl)_test)', sql).group(1)
+            state.pop(name, None)
+        elif sql == 'CREATE DATABASE swag_tpl_test': state['swag_tpl_test'] = {}
+        else: raise AssertionError(sql)
+        return self
+    def fetchall(self): return [(name,) for name in state if re.fullmatch(r'swag_gw[0-9]+_test', name)]
+psycopg = types.ModuleType('psycopg')
+psycopg.connect = lambda *a, **kw: DB()
+redis = types.ModuleType('redis')
+redis.Redis = lambda *a, **kw: types.SimpleNamespace(flushall=lambda: state['redis'].clear())
+pymongo = types.ModuleType('pymongo')
+pymongo.errors = types.ModuleType('pymongo.errors')
+pymongo.errors.ConnectionFailure = type('ConnectionFailure', (Exception,), {})
+def command(name, **kw):
+    if name == 'shutdown': state['mongo'].clear()
+    return {'setName': 'swag-test'} if state['mongo'] else {}
+pymongo.MongoClient = lambda *a, **kw: types.SimpleNamespace(admin=types.SimpleNamespace(command=command))
+sys.modules.update({'psycopg': psycopg, 'redis': redis, 'pymongo': pymongo, 'pymongo.errors': pymongo.errors})
+for _ in range(2):
+    exec(sys.argv[1], {})
+    assert state == {'swag_test': {}, 'swag_tpl_test': {}, 'redis': {}, 'mongo': {}}, state
+    state.update({'swag_tpl_test': {'new': 1}, 'swag_gw1_test': {'new': 1}, 'redis': {'new': 1}, 'mongo': {'new': 1}})
+`;
+  execFileSync("python3", ["-c", check, reset], { stdio: "pipe" });
+});
+
+test("rv_k3s.sh separates pytest-only stores from the initialized environment for direct commands", async () => {
+  const direct = k3sNode([READY]);
+  assert.equal((await direct.run()).code, 0);
+  assert.match(direct.calls(), /sh -s -- 0/);
+  const pytest = k3sNode([READY]);
+  assert.equal((await pytest.run({ RV_PYTEST_STORES: "1" })).code, 0);
+  assert.match(pytest.calls(), /sh -s -- 1/);
+  const label = (node: ReturnType<typeof k3sNode>) => readFileSync(join(node.dir, "pod.yaml"), "utf8").match(/rv\/schema: "([^"]+)"/)?.[1];
+  assert.notEqual(label(direct), label(pytest), "one mode cannot reuse the other mode's pod");
+  const setup = readFileSync(join(direct.engine, "k3s/profiles/swag-server.setup.sh"), "utf8");
+  assert.match(setup, /\[ "\$\{1:-0\}" = 1 \] && grep -qs TEST_MONGO_URL/);
+  assert.match(setup, /export MONGO_URL=/);
+  assert.match(setup, /export POSTGRES_URL=/);
 });
 
 test("rv_k3s.sh replaces a kept pod that has other migration files, or too little time left before the node's deadline", async () => {
@@ -1732,6 +1804,37 @@ test("rv_k3s.sh gives a throwaway pod on RV_FRESH_POD=1 and to a second run of t
   symlinkSync("999999", join(stale.dir, LOCK));
   await stale.run();
   assert.match(readFileSync(join(stale.dir, "pod.yaml"), "utf8"), new RegExp(`name: ${KEEP}\\n`));
+});
+
+test("rv_k3s.sh keeps a pod of its own for each side worktree of a PR, apart from the head's", async () => {
+  const pods = new Set<string>();
+  for (const name of ["swag-pr-19372", "swag-pr-19372-main", "swag-pr-19372-abcdefghijkl-main", "swag-pr-19372-abcdefghijkl-trial"]) {
+    const node = k3sNode([READY], name);
+    const result = await node.run();
+    assert.equal(result.code, 0, result.stderr);
+    const hash = createHash("sha256").update(`${realpathSync(node.wt)}\n`).digest("hex").slice(0, 8);
+    const side = name.slice("swag-pr-19372".length + 1).slice(0, 12);
+    const pod = side ? `rv-swag-server-19372-${HOST}-${side}-${hash}-keep` : KEEP;
+    assert.match(readFileSync(join(node.dir, "pod.yaml"), "utf8"), new RegExp(`name: ${pod}\\n`), name);
+    assert.equal(pods.has(pod), false, "each worktree has its own pod");
+    pods.add(pod);
+  }
+});
+
+test("the swag-server pod offers stores a test run can take by URL, so no run pulls database images of its own", async () => {
+  const node = k3sNode([READY]);
+  assert.equal((await node.run()).code, 0);
+  const yaml = readFileSync(join(node.dir, "pod.yaml"), "utf8");
+  assert.match(yaml, /"max_connections=500"/);
+  assert.match(yaml, /--databases 1040 /);
+  assert.match(yaml, /--setParameter enableTestCommands=1/);
+  // mongod comes back empty after the reset shuts it down, and a crash still ends the container
+  assert.match(yaml, /rm -rf \/data\/db\/\*\n\s+mongod [^&]* &\n\s+wait \$! \|\| exit\n/);
+  // another tests/services.py may want other stores: it takes a pod of its own
+  mkdirSync(join(node.wt, "tests"));
+  writeFileSync(join(node.wt, "tests", "services.py"), "PROVIDED_STORES = {'mongo': 'TEST_MONGO_URL'}");
+  node.keep("Running", 60_000, NO_SCHEMA);
+  assert.match((await node.run()).stderr, new RegExp(`pod ${KEEP} cũ .* xoá để dựng lại`));
 });
 
 test("rv_k3s.sh does not reuse a kept pod that is being deleted, even while it still reports Running and Ready", async () => {

@@ -1,4 +1,5 @@
-# Runs in the runner container before the tests: waits for the databases, initiates Mongo, builds the Postgres schema, writes /tmp/rv.env.
+# Runs in the runner container before the command: waits for the databases and writes /tmp/rv.env. In pytest-only mode, a tree whose
+# tests/services.py takes stores by URL (swag-server #20143) gets them empty; direct commands and older trees get initialized stores.
 # shortcut: the settings below mirror tests/services.py `_service_environ` (all services on localhost); change them together.
 set -eu
 cd /usr/src/app
@@ -19,7 +20,10 @@ PY
 # The PR's code arrives as sources only (tar drops __pycache__); compile it while the databases come up instead of letting the first pytest do it serially.
 python -m compileall -q -j 0 -o 0 swag libs tests >/dev/null 2>&1 &
 COMPILE=$!
-python - <<'PY'
+BY_URL=
+if [ "${1:-0}" = 1 ] && grep -qs TEST_MONGO_URL tests/services.py; then BY_URL=1; fi
+BY_URL=$BY_URL python - <<'PY'
+import os
 import time
 
 import psycopg
@@ -43,17 +47,28 @@ def wait(call, not_yet):
 wait(lambda: psycopg.connect('host=127.0.0.1 dbname=swag_test user=swag password=swag', connect_timeout=3).close(), psycopg.OperationalError)
 mongo = pymongo.MongoClient('127.0.0.1', 27017, directConnection=True, serverSelectionTimeoutMS=3000)
 wait(lambda: mongo.admin.command('ping'), pymongo.errors.ConnectionFailure)
-mongo.admin.command('replSetInitiate', {'_id': 'swag-test', 'members': [{'_id': 0, 'host': 'localhost:27017'}]})
+if os.environ['BY_URL']:
+    with psycopg.connect('host=127.0.0.1 dbname=swag_test user=swag password=swag', autocommit=True) as postgres:
+        postgres.execute('CREATE DATABASE swag_tpl_test')
+else:
+    mongo.admin.command('replSetInitiate', {'_id': 'swag-test', 'members': [{'_id': 0, 'host': 'localhost:27017'}]})
 
+    def primary():
+        if not mongo.admin.command('hello')['isWritablePrimary']:
+            raise pymongo.errors.ConnectionFailure('not primary yet')
 
-def primary():
-    if not mongo.admin.command('hello')['isWritablePrimary']:
-        raise pymongo.errors.ConnectionFailure('not primary yet')
-
-
-wait(primary, pymongo.errors.ConnectionFailure)
+    wait(primary, pymongo.errors.ConnectionFailure)
 wait(lambda: redis.Redis('127.0.0.1', socket_connect_timeout=3).ping(), redis.exceptions.ConnectionError)
 PY
+if [ -n "$BY_URL" ]; then
+cat > /tmp/rv.env <<ENV
+export TEST_MONGO_URL='mongodb://127.0.0.1:27017'
+export TEST_POSTGRES_URL='postgresql+psycopg://swag:swag@127.0.0.1:5432/swag_tpl_test'
+export TEST_REDIS_URL='redis://127.0.0.1:6379'
+ENV
+wait $COMPILE || true
+exit 0
+fi
 R='redis://127.0.0.1:6379'
 C='?max_connections=20&socket_connect_timeout=5&protocol=3'
 cat > /tmp/rv.env <<ENV

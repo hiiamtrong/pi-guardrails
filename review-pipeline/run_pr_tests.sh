@@ -8,11 +8,12 @@ PR=$1; shift
 T=$(cd "$(dirname "$0")" && pwd)
 REPO_DIR=$(cd "$T/../../.." && pwd)
 RV_BIN=${RV_BIN:-$T/rv}
-case "$PR" in ''|*[!0-9]*) PRN=$(printf '%s' "$PR" | sed -n 's/.*swag-pr-\([0-9][0-9]*\)\/*$/\1/p') ;; *) PRN=$PR ;; esac
 # Every way this script gives up leaves a line in the error ledger (`rv errors`); a recorder that is missing or broken never changes the exit code.
 die() { echo "$2" >&2; RV="${RV:-}" "$RV_BIN" record --component tests --exit "$1" ${PRN:+--pr "$PRN"} --message "$2" >/dev/null 2>&1 || true; echo "ledger: recorded"; exit "$1"; }  # the marker stops run_tests_rc.sh adding a second line
 WT="$REPO_DIR/.worktrees/swag-pr-$PR"
 [ -d "$PR" ] && WT=$(cd "$PR" && pwd)
+# swag-pr-<N> is the head, swag-pr-<N>-<name> a side tree of the same PR (base, mutant, trial merge).
+PRN=$(printf '%s' "${WT##*/}" | sed -n 's/^swag-pr-\([0-9][0-9]*\)\(-.*\)\{0,1\}$/\1/p')
 [ -d "$WT" ] || die 1 "no worktree at $WT"
 cd "$REPO_DIR"
 # The compose files and the project directory, in one place: `ps` and `rm` must look at the same project, or the cleanup removes the wrong
@@ -26,11 +27,10 @@ rv_compose() { docker compose -f "$REPO_DIR/compose.yaml" -f "$T/compose.review.
 [ -n "${K3S_SSH:-}" ] || [ "${REVIEW_ENV:-}" = local ] || die 2 "ABORT: K3S_SSH trống nên không biết chạy test ở đâu: đặt \"k3sHost\": \"<user>@<node>\" trong pipeline.json rồi chạy lại /review-pr (file .pipeline-env chỉ có K3S_SSH khi pipeline.json có k3sHost, nên nạp lại file đang thiếu dòng đó thì không thay đổi gì), hoặc đặt REVIEW_ENV=local để chủ động chạy trên compose của máy này"
 if [ "${REVIEW_ENV:-$([ -n "${K3S_SSH:-}" ] && echo k3s || echo local)}" = k3s ]; then
   [ -z "${EXTRA_DOCKER_ARGS:-}" ] || echo "cảnh báo: EXTRA_DOCKER_ARGS không dùng với k3s, cả worktree đã được chép lên pod" >&2
-  N=$(printf '%s' "$PR" | grep -oE '[0-9]+$' | tail -1)
   RCF=$(mktemp)
   # The driver's own messages go to stderr; only the pod's output passes the same filter as the local run. Its status is kept apart because the pipe loses it.
   # RV_BIN=true: this script records the ledger line itself, so rv_k3s.sh must not add a second one.
-  K3S_OUT=$( { RV_BIN=true "$T/k3s/rv_k3s.sh" run swag-server "${N:-0}" "$WT" "${PROBE_LABEL:+export PROBE_LABEL='$PROBE_LABEL'; }python -m pytest -q -s -p no:cacheprovider -rfE $*"; echo $? > "$RCF"; } \
+  K3S_OUT=$( { RV_BIN=true RV_PYTEST_STORES=1 "$T/k3s/rv_k3s.sh" run swag-server "${PRN:-0}" "$WT" "${PROBE_LABEL:+export PROBE_LABEL='$PROBE_LABEL'; }python -m pytest -q -s -p no:cacheprovider -rfE $*"; echo $? > "$RCF"; } \
     | grep -E "passed|failed|error|FAILED|ERROR|Error|assert|R[0-9]+::" | grep -v "Warning\|warn(" | tail -25 )
   printf '%s\n' "$K3S_OUT"
   rc=$(cat "$RCF"); rm -f "$RCF"

@@ -29,11 +29,13 @@ trap 'ledger_exit $?' EXIT
 NS=${RV_NS:-review-env}
 [ "${1:-}" = run ] && [ $# -ge 5 ] || { echo "usage: rv_k3s.sh run <profile> <PR> <worktree> <command>" >&2; exit 125; }
 PROFILE=$2; PR=$3; WT=$4; CMD=$5
+[ "${RV_PYTEST_STORES:-0}" = 1 ] && RV_PYTEST_STORES=1 || RV_PYTEST_STORES=0
 case "$PR" in ''|*[!0-9]*) echo "ABORT: PR phải là số, nhận được '$PR'" >&2; exit 125 ;; esac
 case "$PROFILE" in ''|*[!a-z0-9-]*) echo "ABORT: tên profile lạ '$PROFILE'" >&2; exit 125 ;; esac
 [ -n "${K3S_SSH:-}" ] || { echo "ABORT: K3S_SSH trống: đặt \"k3sHost\": \"user@host\" trong pipeline.json của dự án (host của node k3s qua Tailscale)" >&2; exit 125; }
 [ -f "$HERE/profiles/$PROFILE.pod.yaml" ] || { echo "ABORT: không có profile $PROFILE trong $HERE/profiles" >&2; exit 125; }
 [ -d "$WT" ] || { echo "ABORT: không có worktree $WT" >&2; exit 125; }
+WT=$(cd "$WT" && pwd -P)
 # shellcheck disable=SC1090
 . "$HERE/profiles/$PROFILE.conf"
 CTL=$(mktemp -d "${TMPDIR:-/tmp}/rv-k3s.XXXXXX")
@@ -90,10 +92,16 @@ head_moved() {
 }
 if head_moved; then cat "$CTL/head" >&2; RC=123; exit 123; fi
 
-# One kept pod per PR, one run in it at a time: the lock is a link to our pid (ln -s is atomic, as in run_pr_tests.sh), and a lock
+# A side tree of the PR (swag-pr-<N>-main, -mut, -trial) keeps a pod of its own: base and head must not share databases.
+SIDE=$(printf '%s\n' "${WT%/}" | sed -n "s|.*/swag-pr-$PR-\([^/]*\)\$|\1|p" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' - | cut -c1-12)
+if [ -n "$SIDE" ]; then
+  TREE_HASH=$(cd "$WT" && pwd -P | shasum -a 256 | cut -c1-8)
+  SIDE="$SIDE-$TREE_HASH"
+fi
+# One kept pod per tree, one run in it at a time: the lock is a link to our pid (ln -s is atomic, as in run_pr_tests.sh), and a lock
 # whose pid is gone is taken over. Two runs started in the same instant (develop and trial, step 03) must not both get the pod.
 if [ -z "${RV_FRESH_POD:-}" ] && [ "$PR" != 0 ]; then
-  LOCK="${TMPDIR:-/tmp}/rv-k3s-keep-$PROFILE-$PR-$HOST"
+  LOCK="${TMPDIR:-/tmp}/rv-k3s-keep-$PROFILE-$PR-$HOST${SIDE:+-$SIDE}"
   for _ in 1 2; do
     if ln -s "$$" "$LOCK" 2>/dev/null; then break; fi
     if kill -0 "$(readlink "$LOCK" 2>/dev/null)" 2>/dev/null; then LOCK=; break; fi
@@ -105,8 +113,12 @@ if [ -n "${RV_SCHEMA_DIRS:-}" ]; then
   # not xargs: with no file at all it would still run `cat`, which then waits on stdin for ever
   SCHEMA=$(cd "$WT" && find $RV_SCHEMA_DIRS -type f 2>/dev/null | LC_ALL=C sort | while read -r f; do cat "$f"; done | shasum -a 256 | cut -c1-12)
 fi
+# A pytest-only setup leaves the stores empty; direct commands need the initialized environment instead.
+if [ "$PROFILE" = swag-server ] && [ "${RV_PYTEST_STORES:-0}" = 1 ]; then
+  SCHEMA=$(printf '%s-pytest' "$SCHEMA" | shasum -a 256 | cut -c1-12)
+fi
 if [ -n "$LOCK" ]; then
-  POD="rv-$PROFILE-$PR-$HOST-keep"
+  POD="rv-$PROFILE-$PR-$HOST${SIDE:+-$SIDE}-keep"
   # A pod being deleted (the last run broke it) still reports Running and Ready for a second or two: deletionTimestamp tells.
   read -r phase ready created schema going <<<"$(kc get pod "$POD" -o jsonpath='{.status.phase} {.status.conditions[?(@.type=="Ready")].status} {.metadata.creationTimestamp} {.metadata.labels.rv/schema} {.metadata.deletionTimestamp}' 2>/dev/null)"
   if [ -n "${phase:-}" ]; then
@@ -177,7 +189,7 @@ COPYFILE_DISABLE=1 tar -C "$WT" -cz --no-xattrs --exclude=./.git --exclude=./.ve
   | "${SSH[@]}" "kubectl -n $NS exec -i $POD -c runner -- $UNPACK" \
   || { echo "ABORT: không chép được mã PR vào pod $POD" >&2; exit 125; }
 
-[ -n "$REUSE" ] || limited "${RV_SETUP_TIMEOUT:-600}" "${SSH[@]}" "kubectl -n $NS exec -i $POD -c runner -- sh -s" < "$HERE/profiles/$PROFILE.setup.sh" >"$CTL/setup.out" 2>&1
+[ -n "$REUSE" ] || limited "${RV_SETUP_TIMEOUT:-600}" "${SSH[@]}" "kubectl -n $NS exec -i $POD -c runner -- sh -s -- ${RV_PYTEST_STORES:-0}" < "$HERE/profiles/$PROFILE.setup.sh" >"$CTL/setup.out" 2>&1
 setup_rc=$?
 [ -z "$REUSE" ] || setup_rc=0
 if [ -n "$KILLED" ]; then tail -20 "$CTL/setup.out" >&2; echo "ABORT: dựng môi trường quá ${RV_SETUP_TIMEOUT:-600}s" >&2; RC=124; exit 124; fi

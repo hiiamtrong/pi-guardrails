@@ -8,6 +8,7 @@ import { parseArgs } from "node:util";
 import { isMain } from "./is_main.ts";
 import { collect, type Event, type Item, group, model, NAME, parse, portOpen, readEvents, rowStates, STEPS, statusOf, bannerOf, fmtSecs } from "./pipeline_ui.ts";
 import { Stop } from "./gates/shell.ts";
+import { prepare } from "./prepare.ts";
 
 const GATES: Record<string, string> = { "00": "00", "01": "01", "02": "02", "03": "03", "04": "05", "05": "05", "06": "06", "07": "07" };
 const RED_GATE = 10;
@@ -351,7 +352,7 @@ type Args = { cmd: string; pr: string; step: string; msg: string; noOpen: boolea
 
 // The argument shapes argparse enforced: a step is positional only for start, note and done, and the begin flags
 // are refused elsewhere (exit 2, as argparse did).
-const COMMANDS: Record<string, string[]> = { begin: ["pr"], start: ["pr", "step"], note: ["pr", "step"], done: ["pr", "step"], end: ["pr"], stop: ["pr"] };
+const COMMANDS: Record<string, string[]> = { begin: ["pr"], start: ["pr", "step"], note: ["pr", "step"], done: ["pr", "step"], end: ["pr"], stop: ["pr"], prepare: ["pr"] };
 
 function parseCli(argv: string[]): Args {
   const [cmd, ...rest] = argv;
@@ -404,6 +405,8 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     case "done":
       return cmdDone(a);
+    case "prepare":
+      return prepare(tools, a.pr);
     case "end":
       cmdEnd(a);
       return 0;

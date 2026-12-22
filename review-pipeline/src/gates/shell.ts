@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { constants } from "node:os";
+import { join } from "node:path";
 
 export class Stop extends Error {
   code: number;
@@ -46,6 +47,14 @@ export function pinReviewer(stderr: "inherit" | "ignore" = "inherit", login = ne
   if (token.code !== 0 || !token.out) return false;
   process.env.GH_TOKEN = token.out;
   return true;
+}
+
+// A project's own scanner wins; a tools folder built before the scanners moved has no src/scan and uses the engine's.
+export function scanner(tools: string, name: string): [string, string[]] {
+  const own = `${tools}/${name}.py`;
+  if (existsSync(own)) return ["python3.12", [own]];
+  const dir = existsSync(`${tools}/src/scan`) ? `${tools}/src/scan` : join(import.meta.dirname, "..", "scan");
+  return [process.execPath, [...process.execArgv, `${dir}/${name}.ts`]];
 }
 
 export const lines = (text: string) => text.split("\n").filter(Boolean);

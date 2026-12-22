@@ -39,6 +39,12 @@ elif cmd == "done":
     else:
         print("VERDICT bước 01 comments: fail")
         sys.exit(10)
+elif cmd == "prepare":
+    print("==== prepare " + " ".join(sys.argv[2:]) + " checks=" + os.environ.get("CHECKS", "-"))
+    code = int(os.environ.get("STUB_PREPARE", "0"))
+    if code == 5:
+        print("HEAD_MOVED: #" + pr, file=sys.stderr)
+    sys.exit(code)
 elif "traceback" in sys.argv:
     print("Traceback (most recent call last): boom", file=sys.stderr)
     sys.exit(1)
@@ -331,7 +337,9 @@ test("readPolicy merges pipeline.json with the project over global, and rejects 
   writeFileSync(join(f.globalRules, "pipeline.json"), JSON.stringify({ worktreePrefix: "g-", impactSections: 8, gates: ["00", "06"] }));
   writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify({ worktreePrefix: "p-", draftCheck: "check.py", authorPattern: "^(a|b)-", baseBranch: "release/1.x" }));
   assert.deepEqual(readPolicy(ruleRoots(f.root)), { worktreePrefix: "p-", impactSections: 8, gates: ["00", "06"], draftCheck: "check.py", authorPattern: "^(a|b)-", baseBranch: "release/1.x" });
-  for (const bad of [{ gate: ["00"] }, { gates: ["99"] }, { impactSections: 0 }, { draftCheck: "../x.py" }, { worktreePrefix: 3 }, { authorPattern: "" }, { authorPattern: "(" }, { authorPattern: "^x-[[:alnum:]]+$" }, { authorPattern: 5 }, { k3sHost: "k3s" }, { k3sHost: "root@k3s; rm -rf /" }, { k3sHost: 3 }, { k3sHost: "locals" }, { k3sHost: "Local" }, { baseBranch: "" }, { baseBranch: "a b" }, { baseBranch: "-x" }, { baseBranch: 3 }]) {
+  writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify({ checks: [["run_tests_rc.sh", "{pr}"], ["run_go_tests.sh"]] }));
+  assert.deepEqual(readPolicy(ruleRoots(f.root)).checks, [["run_tests_rc.sh", "{pr}"], ["run_go_tests.sh"]]);
+  for (const bad of [{ checks: "x" }, { checks: [[]] }, { checks: ["run.sh"] }, { checks: [["../run.sh"]] }, { checks: [["run.sh", 1]] }, { gate: ["00"] }, { gates: ["99"] }, { impactSections: 0 }, { draftCheck: "../x.py" }, { worktreePrefix: 3 }, { authorPattern: "" }, { authorPattern: "(" }, { authorPattern: "^x-[[:alnum:]]+$" }, { authorPattern: 5 }, { k3sHost: "k3s" }, { k3sHost: "root@k3s; rm -rf /" }, { k3sHost: 3 }, { k3sHost: "locals" }, { k3sHost: "Local" }, { baseBranch: "" }, { baseBranch: "a b" }, { baseBranch: "-x" }, { baseBranch: 3 }]) {
     writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify(bad));
     assert.throws(() => readPolicy(ruleRoots(f.root)), /lạ hoặc giá trị sai kiểu/);
   }
@@ -790,6 +798,24 @@ test("review_start refuses a bad link, a checkout that is not the PR's repo and 
   await tools.review_step!("2", { action: "end", pr: "2" });
   await start(11);
   await commands["review-pr"]("https://github.com/swaglive/swag-server/pull/5", ctx(root));
+  handlers.session_shutdown();
+});
+
+test("review_step action=prepare takes no step, passes the configured checks and reports a red result as text", async () => {
+  const { root } = repo();
+  writeFileSync(join(projectRulesDir(root), "pipeline.json"), JSON.stringify({ checks: [["run_tests_rc.sh", "{pr}", "tests/"]] }));
+  const { tools, handlers } = setup();
+  await inCheckout(root, () => tools.review_start!("1", { link: "https://github.com/swaglive/swag-server/pull/19233", background: false }));
+  const prepare = () => tools.review_step!("2", { action: "prepare", pr: "19233" });
+  assert.equal((await prepare()).content[0].text, '==== prepare 19233 checks=[["run_tests_rc.sh","{pr}","tests/"]]');
+  try {
+    process.env.STUB_PREPARE = "10";
+    assert.match((await prepare()).content[0].text, /^==== prepare 19233/, "a failed operation is a result, not a tool error");
+    process.env.STUB_PREPARE = "5";
+    await assert.rejects(prepare(), /^Error: HEAD_MOVED: #19233$/, "a moved head is an error");
+  } finally {
+    delete process.env.STUB_PREPARE;
+  }
   handlers.session_shutdown();
 });
 

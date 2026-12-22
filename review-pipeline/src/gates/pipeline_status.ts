@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { byBytes, lines, main, need, needReview, pinReviewer, run, Stop } from "./shell.ts";
+import { byBytes, lines, main, need, needReview, pinReviewer, run, scanner, Stop } from "./shell.ts";
 
 const readLines = (path: string) => (existsSync(path) ? lines(readFileSync(path, "utf8")) : []);
 
@@ -87,11 +87,8 @@ main(([toolsDir, pr]) => {
   const expected = `${work}/expected.tsv`;
   const changed = `${work}/changed.txt`;
   if (!env.DRAFT_CHECK && ["02", "04", "05"].some((step) => !env.GATES || ` ${env.GATES} `.includes(` ${step} `))) {
-    // A tools folder built before the scanners moved has no src/scan: fall back to the engine's.
-    const scanDir = existsSync(`${tools}/src/scan`) ? `${tools}/src/scan` : join(import.meta.dirname, "..", "scan");
     const scan = (name: string, out: string, args: string[]) => {
-      const own = `${tools}/${name}.py`; // a project's own scanner wins
-      const [command, first] = existsSync(own) ? ["python3.12", [own]] as const : [process.execPath, [...process.execArgv, `${scanDir}/${name}.ts`]] as const;
+      const [command, first] = scanner(tools, name);
       // A scanner always prints rows or NONE, so an empty file means it did not run.
       if (toFile(out, command, [...first, ...args]) !== 0 || !statSync(out).size) throw new Stop(`ABORT: ${name} failed`, 2);
     };

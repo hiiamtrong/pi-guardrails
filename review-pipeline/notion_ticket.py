@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """notion_ticket.py <page-id> <out.md>   A Notion page as markdown over the public API, for a pod with no browser.
 
 notion2md reads the page through a logged-in Chrome profile, which the review pod does not have. This reads the API instead: the token comes from

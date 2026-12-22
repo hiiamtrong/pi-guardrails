@@ -3,7 +3,7 @@
 # #19233: the old guard filtered bots out, so the bot inline that predated the approve was never read.
 set -u
 N=$1; DRAFT=$2; AS_OF=${3:-}
-[ -n "${RV:-}" ] || { f="$(dirname "$0")/../.pipeline-env"; [ ! -f "$f" ] || . "$f"; }  # run by hand: the /review-pr extension wrote the environment next to the tools
+[ -n "${RV:-}" ] || { f="$(dirname "$0")/.pipeline-env"; [ ! -f "$f" ] || . "$f"; }  # run by hand: the /review-pr extension wrote the environment next to the tools
 RV=${RV:?set RV}
 [ -f "${HANDBOOK:-}" ] || { echo "ABORT: set RV, HANDBOOK and REVIEWER (the /review-pr extension does)" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)

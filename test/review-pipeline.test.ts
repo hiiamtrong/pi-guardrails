@@ -64,10 +64,9 @@ function repo(
   const globalRules = join(process.env.REVIEW_PIPELINE_HOME, "global");
   if (projectRules) mkdirSync(join(projectRulesDir(root), "steps"), { recursive: true });
   const engine = mkdtempSync(join(tmpdir(), "review-engine-"));
-  mkdirSync(join(engine, "v2"));
-  writeFileSync(join(engine, "v2", "pipeline_step.py"), STUB);
+  writeFileSync(join(engine, "pipeline_step.py"), STUB);
   process.env.REVIEW_PIPELINE_ENGINE = engine;
-  return { root, work: join(engine, "v2", "work"), engine, globalRules };
+  return { root, work: join(engine, "work"), engine, globalRules };
 }
 
 function setup(entries: { type: string; customType: string; data: unknown }[] = []) {
@@ -167,25 +166,46 @@ test("projectRulesDir encodes the repo path like memory does, maps a linked work
 
 test("assembleTools links the engine, lets global then project files override it, and rebuilds on every run", () => {
   const f = repo();
-  mkdirSync(join(f.engine, "v2"), { recursive: true });
   writeFileSync(join(f.engine, "impact_map.py"), "engine");
   mkdirSync(join(f.globalRules, "steps"), { recursive: true });
   mkdirSync(join(f.globalRules, "tools"), { recursive: true });
   writeFileSync(join(f.globalRules, "tools", "impact_map.py"), "global");
   writeFileSync(join(f.globalRules, "tools", "only_global.sh"), "g");
-  mkdirSync(join(projectRulesDir(f.root), "tools", "v2"), { recursive: true });
+  mkdirSync(join(projectRulesDir(f.root), "tools"), { recursive: true });
   writeFileSync(join(projectRulesDir(f.root), "tools", "impact_map.py"), "project");
-  writeFileSync(join(projectRulesDir(f.root), "tools", "v2", "check_draft_x.py"), "x");
+  writeFileSync(join(projectRulesDir(f.root), "tools", "check_draft_x.py"), "x");
   const tools = join(f.root, "reports", "reviews", "tools");
   const rules = ruleRoots(f.root);
   assert.equal(assembleTools(f.root, rules), undefined);
   assert.equal(readFileSync(join(tools, "impact_map.py"), "utf8"), "project");
   assert.equal(readFileSync(join(tools, "only_global.sh"), "utf8"), "g");
-  assert.equal(readFileSync(join(tools, "v2", "check_draft_x.py"), "utf8"), "x");
-  assert.ok(readFileSync(join(tools, "v2", "pipeline_step.py"), "utf8").length > 0);
+  assert.equal(readFileSync(join(tools, "check_draft_x.py"), "utf8"), "x");
+  assert.ok(readFileSync(join(tools, "pipeline_step.py"), "utf8").length > 0);
   rmSync(join(projectRulesDir(f.root), "tools", "impact_map.py"), { force: true });
   assert.equal(assembleTools(f.root, ruleRoots(f.root)), undefined);
   assert.equal(readFileSync(join(tools, "impact_map.py"), "utf8"), "global");
+});
+
+test("assembleTools exposes engine scripts flat and keeps tools/v2 as a link to the same folder", () => {
+  const f = repo();
+  assert.equal(assembleTools(f.root, ruleRoots(f.root)), undefined);
+  const tools = join(f.root, "reports", "reviews", "tools");
+  const flat = readFileSync(join(tools, "pipeline_step.py"), "utf8");
+  assert.ok(flat.length > 0);
+  assert.equal(readFileSync(join(tools, "v2", "pipeline_step.py"), "utf8"), flat);
+  assert.equal(readlinkSync(join(tools, "v2")), ".");
+});
+
+test("a project override tools/check_draft_x.py lands flat in the assembled tools, also when it sits in the old tools/v2 folder", () => {
+  const f = repo();
+  mkdirSync(join(projectRulesDir(f.root), "tools", "v2"), { recursive: true });
+  writeFileSync(join(projectRulesDir(f.root), "tools", "check_draft_x.py"), "flat");
+  writeFileSync(join(projectRulesDir(f.root), "tools", "v2", "check_draft_y.py"), "legacy");
+  assert.equal(assembleTools(f.root, ruleRoots(f.root)), undefined);
+  const tools = join(f.root, "reports", "reviews", "tools");
+  assert.equal(readFileSync(join(tools, "check_draft_x.py"), "utf8"), "flat");
+  assert.equal(readFileSync(join(tools, "check_draft_y.py"), "utf8"), "legacy");
+  assert.equal(readlinkSync(join(tools, "v2")), ".");
 });
 
 test("assembleTools replaces a link left by an older version and refuses a real folder it does not manage", () => {
@@ -215,7 +235,7 @@ test("assembleTools swaps the tools link in one step, drops the folder it replac
   assert.notEqual(first, second);
   assert.equal(existsSync(first), false);
   assert.deepEqual(readdirSync(reviews).filter((name) => name.startsWith(".tools-") || name.includes(".swap-")), [second.split("/").pop()]);
-  assert.equal(existsSync(join(f.engine, "v2", "pipeline_step.py")), true);
+  assert.equal(existsSync(join(f.engine, "pipeline_step.py")), true);
 });
 
 test("assembleTools writes the environment next to the tools, quoted for sh, and a script run by hand loads it", () => {
@@ -230,12 +250,12 @@ test("assembleTools writes the environment next to the tools, quoted for sh, and
   const run = (script: string, ...args: string[]) =>
     spawnSync("bash", [join(f.root, "reports", "reviews", "tools", script), ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } });
   // The fake reviewer has no token, so each script stops at its first gh call; what matters is that it got that far.
-  for (const script of ["v2/gate_intake.sh", "v2/pipeline_status.sh", "v2/after_post.sh", "comments_seen.sh"]) {
+  for (const script of ["gate_intake.sh", "pipeline_status.sh", "after_post.sh", "comments_seen.sh"]) {
     const out = run(script, "1", "draft.md");
     assert.doesNotMatch(out.stdout + out.stderr, /set RV|set REPO|set REVIEWER|set HANDBOOK|unbound variable/, script);
   }
-  assert.match(run("v2/gate_intake.sh", "1").stdout, /INTAKE: ABORT/);
-  const named = spawnSync("bash", [join(real, "v2", "gate_intake.sh"), "1"], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+  assert.match(run("gate_intake.sh", "1").stdout, /INTAKE: ABORT/);
+  const named = spawnSync("bash", [join(real, "gate_intake.sh"), "1"], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } });
   assert.match(named.stderr, /set RV/);
 });
 
@@ -743,12 +763,12 @@ test("review_start refuses a bad link, a checkout that is not the PR's repo and 
 
 test("review_board returns the board text for the checkout's repo and reviewer, and says why it cannot", async () => {
   const f = repo();
-  writeFileSync(join(f.engine, "v2", "review_board.py"), BOARD_STUB);
+  writeFileSync(join(f.engine, "review_board.py"), BOARD_STUB);
   const { tools } = setup();
   const text = (await inCheckout(f.root, () => tools.review_board!("1", {}))).content[0].text;
   assert.match(text, /^BOARD --repo swaglive\/swag-server --reviewer Sotatek-TheoNguyen2 --no-color/);
   const bare = repo(null);
-  writeFileSync(join(bare.engine, "v2", "review_board.py"), BOARD_STUB);
+  writeFileSync(join(bare.engine, "review_board.py"), BOARD_STUB);
   await assert.rejects(inCheckout(bare.root, () => tools.review_board!("2", {})), /Không đọc được remote origin/);
 });
 
@@ -1093,12 +1113,111 @@ test("run_tests_rc.sh refuses an argument with spaces instead of letting sh spli
   process.env.REVIEW_PIPELINE_ENGINE = real;
   const env = { REPO: "o/r", RV: f.root, HANDBOOK: join(f.root, "AGENTS.local.md"), REVIEWER: "me", WT_PREFIX: "wt-" };
   assert.equal(assembleTools(f.root, [], env), undefined);
-  const script = join(f.root, "reports", "reviews", "tools", "v2", "run_tests_rc.sh");
-  const run = (...args: string[]) => spawnSync("bash", [script, "1", ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+  const script = join(f.root, "reports", "reviews", "tools", "run_tests_rc.sh");
+  const run = (...args: string[]) => spawnSync("bash", [script, "1", ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME } });
   const refused = run("-k", "case1 or case2");
   assert.equal(refused.status, 2);
   assert.match(refused.stderr, /argument with spaces \(case1 or case2\)/);
   assert.doesNotMatch(run("-k", "case1").stderr, /argument with spaces/);
+});
+
+const ledgerRows = (home: string) => readFileSync(join(home, "errors.jsonl"), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+
+test("run_tests_rc.sh records a ledger entry when no pytest rc came back, and still exits 3", () => {
+  const rv = mkdtempSync(join(tmpdir(), "rv-rc-"));
+  const tools = join(rv, "reports", "reviews", "tools");
+  mkdirSync(tools, { recursive: true });
+  writeFileSync(join(tools, "run_pr_tests.sh"), "#!/bin/sh\necho 'nothing useful came back'\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(rv, "HANDBOOK.md"), "handbook\n");
+  const argv = join(rv, "argv.txt");
+  const stub = join(rv, "rv-stub");
+  writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$@" > ${argv}\n`, { mode: 0o755 });
+  const engine = join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline");
+  const result = spawnSync("bash", [join(engine, "run_tests_rc.sh"), "20152", "tests/x.py"], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, RV: rv, HANDBOOK: join(rv, "HANDBOOK.md"), RV_BIN: stub },
+  });
+  assert.equal(result.status, 3);
+  assert.match(result.stdout, /pytest_rc=VOID/);
+  const args = readFileSync(argv, "utf8").split("\n");
+  assert.equal(args[0], "record");
+  for (const [flag, value] of [["--exit", "3"], ["--pr", "20152"], ["--component", "tests"]]) assert.equal(args[args.indexOf(flag) + 1], value, flag);
+  assert.match(args[args.indexOf("--message") + 1], /pytest_rc=VOID/);
+});
+
+test("run_pr_tests.sh records its ABORT when it does not know where to run the tests", () => {
+  const f = repo();
+  process.env.REVIEW_PIPELINE_ENGINE = join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline");
+  assert.equal(assembleTools(f.root, [], { RV: f.root }), undefined);
+  const worktree = mkdtempSync(join(tmpdir(), "wt-"));
+  const result = spawnSync("sh", [join(f.root, "reports", "reviews", "tools", "run_pr_tests.sh"), worktree, "tests/x.py"], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME!, REPO: "swaglive/swag-server" },
+  });
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /K3S_SSH trống/);
+  const [row, ...rest] = ledgerRows(process.env.REVIEW_PIPELINE_HOME!);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([row.code, row.exit, row.component, row.repo], ["GATE_ABORT", 2, "tests", "swag-server"]);
+  assert.equal(row.pr, undefined);
+});
+
+// One incident is one ledger row: the layer that failed records it, the wrappers above it stay silent.
+const engineFile = (name: string) => join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline", name);
+
+test("run_tests_rc.sh does not record a second row when run_pr_tests.sh already gave up and recorded it", () => {
+  for (const status of [1, 2, 123, 124, 125]) {
+    const rv = mkdtempSync(join(tmpdir(), "rv-once-"));
+    const tools = join(rv, "reports", "reviews", "tools");
+    mkdirSync(tools, { recursive: true });
+    // 123-125 are recorded by every runner; on 1 and 2 only the marker says so.
+    const marker = status < 123 ? 'echo "ledger: recorded"\n' : "";
+    writeFileSync(join(tools, "run_pr_tests.sh"), `#!/bin/sh\n${marker}exit ${status}\n`, { mode: 0o755 });
+    writeFileSync(join(rv, "HANDBOOK.md"), "handbook\n");
+    const calls = join(rv, "calls.txt");
+    writeFileSync(join(rv, "rv-stub"), `#!/bin/sh\necho "$@" >> ${calls}\n`, { mode: 0o755 });
+    // `sleep` is stubbed away: status 125 is retried after 5 s.
+    writeFileSync(join(rv, "sleep"), "#!/bin/sh\n", { mode: 0o755 });
+    const result = spawnSync("bash", [engineFile("run_tests_rc.sh"), "7", "tests/x.py"], {
+      encoding: "utf8",
+      env: { PATH: `${rv}:${process.env.PATH}`, HOME: process.env.HOME, RV: rv, HANDBOOK: join(rv, "HANDBOOK.md"), RV_BIN: join(rv, "rv-stub") },
+    });
+    assert.equal(result.status, 3, `status ${status}`);
+    assert.equal(existsSync(calls), false, `status ${status}`);
+  }
+});
+
+test("run_pr_tests.sh records a k3s failure once, with the checkout for the per-PR copy, and silences rv_k3s.sh", () => {
+  const rv = mkdtempSync(join(tmpdir(), "rv-k3s-once-"));
+  const tools = join(rv, "reports", "reviews", "tools");
+  mkdirSync(join(tools, "k3s"), { recursive: true });
+  writeFileSync(join(tools, "run_pr_tests.sh"), readFileSync(engineFile("run_pr_tests.sh")));
+  writeFileSync(join(tools, "k3s", "rv_k3s.sh"), `#!/bin/sh\n"$RV_BIN" record --component k3s\nexit 124\n`, { mode: 0o755 });
+  const calls = join(rv, "calls.txt");
+  writeFileSync(join(rv, "rv-stub"), `#!/bin/sh\necho "$RV $@" >> ${calls}\n`, { mode: 0o755 });
+  const result = spawnSync("sh", [join(tools, "run_pr_tests.sh"), rv, "tests/x.py"], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, K3S_SSH: "root@node", RV_BIN: join(rv, "rv-stub") },
+  });
+  assert.equal(result.status, 124, result.stderr);
+  const rows = readFileSync(calls, "utf8").trim().split("\n");
+  assert.equal(rows.length, 1, rows.join(" | "));
+  assert.match(rows[0], / record --component tests --exit 124 /);
+  assert.equal(realpathSync(rows[0].split(" ")[0]), realpathSync(rv));
+});
+
+test("an empty REVIEW_PIPELINE_HOME counts as unset for the rules home, as in the shell scripts", () => {
+  const f = repo();
+  const agent = mkdtempSync(join(tmpdir(), "review-agent-"));
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.REVIEW_PIPELINE_HOME = "";
+  process.env.PI_CODING_AGENT_DIR = agent;
+  try {
+    assert.ok(projectRulesDir(f.root).startsWith(join(agent, "review-pipeline", "projects")), projectRulesDir(f.root));
+  } finally {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previous;
+  }
 });
 
 test("assembleTools is not stopped by a .tools-* entry it cannot read", () => {
@@ -1138,7 +1257,7 @@ function testRunner() {
   const lock = join(f.root, "reports", "reviews", ".tests.lock");
   const run = (extraEnv: Record<string, string> = {}, cwd = f.root, path = script) =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn("sh", [path, wt, "tests/x.py"], { cwd, env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, REVIEW_ENV: "local", ...extraEnv } });
+      const child = spawn("sh", [path, wt, "tests/x.py"], { cwd, env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME, REVIEW_ENV: "local", ...extraEnv } });
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (d) => (stdout += d));
@@ -1359,7 +1478,7 @@ esac
   const gate = (author: string, pattern?: string, base?: { branch?: string; pr: string }) => {
     const env = { REPO: "o/r", RV: f.root, HANDBOOK: join(f.root, "AGENTS.local.md"), REVIEWER: "me", WT_PREFIX: "wt-", ...(pattern ? { AUTHOR_PATTERN: pattern } : {}), ...(base?.branch ? { BASE_BRANCH: base.branch } : {}) };
     assert.equal(assembleTools(f.root, [], env), undefined);
-    return spawnSync("bash", [join(f.root, "reports", "reviews", "tools", "v2", "gate_intake.sh"), "1"], {
+    return spawnSync("bash", [join(f.root, "reports", "reviews", "tools", "gate_intake.sh"), "1"], {
       cwd: f.root, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, FAKE_AUTHOR: author, ...(base ? { FAKE_BASE: base.pr } : {}) },
     }).stdout;
   };
@@ -1389,7 +1508,7 @@ if "BOARD_FAIL" in os.environ:
 
 test("/review-board runs the board for the checkout's repo and reviewer with the policy's author pattern, even with a busy agent", async () => {
   const f = repo();
-  writeFileSync(join(f.engine, "v2", "review_board.py"), BOARD_STUB);
+  writeFileSync(join(f.engine, "review_board.py"), BOARD_STUB);
   writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify({ authorPattern: "^Sotatek-" }));
   const { commands, notes, ctx } = setup();
   await commands["review-board"]("", ctx(f.root, false));
@@ -1400,7 +1519,7 @@ test("/review-board runs the board for the checkout's repo and reviewer with the
 
 test("/review-board works without project rules, and reports a failing board or a checkout it cannot identify", async () => {
   const bare = repo("https://github.com/swaglive/swag-server.git", { projectRules: false });
-  writeFileSync(join(bare.engine, "v2", "review_board.py"), BOARD_STUB);
+  writeFileSync(join(bare.engine, "review_board.py"), BOARD_STUB);
   const { commands, notes, ctx } = setup();
   await commands["review-board"]("", ctx(bare.root));
   assert.equal(notes[0], "BOARD --repo swaglive/swag-server --reviewer Sotatek-TheoNguyen2 --no-color COLUMNS=-");
@@ -1422,7 +1541,7 @@ test("/review-board works without project rules, and reports a failing board or 
 
 test("/review-board passes the terminal width, and gives up on a board that hangs instead of waiting for the pipeline's 15 minutes", async () => {
   const f = repo();
-  writeFileSync(join(f.engine, "v2", "review_board.py"), BOARD_STUB);
+  writeFileSync(join(f.engine, "review_board.py"), BOARD_STUB);
   const { commands, notes, ctx } = setup();
   const columns = Object.getOwnPropertyDescriptor(process.stdout, "columns");
   Object.defineProperty(process.stdout, "columns", { value: 91, configurable: true });
@@ -1446,7 +1565,7 @@ test("/review-board passes the terminal width, and gives up on a board that hang
 
 test("/review-board runs the board in the checkout root, so its ack file is found from a subdirectory too", async () => {
   const f = repo();
-  writeFileSync(join(f.engine, "v2", "review_board.py"), BOARD_STUB);
+  writeFileSync(join(f.engine, "review_board.py"), BOARD_STUB);
   const sub = join(f.root, "reports", "reviews");
   mkdirSync(sub, { recursive: true });
   const { commands, notes, ctx } = setup();
@@ -1461,7 +1580,7 @@ test("/review-board runs the board in the checkout root, so its ack file is foun
 
 test("/review-board shows a counting status while it loads and clears it on success, failure and timeout", async () => {
   const f = repo();
-  writeFileSync(join(f.engine, "v2", "review_board.py"), BOARD_STUB);
+  writeFileSync(join(f.engine, "review_board.py"), BOARD_STUB);
   const { commands, statuses, ctx } = setup();
   await commands["review-board"]("", ctx(f.root));
   assert.match(statuses[0] ?? "", /đang tải PR.*0s/);
@@ -1518,7 +1637,7 @@ function k3sNode(states: string[]) {
   const run = (extraEnv: Record<string, string> = {}, pr = "19372", command = "echo hi") =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
       const child = spawn("bash", [join(engine, "k3s", "rv_k3s.sh"), "run", "swag-server", pr, wt, command], {
-        env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: dir, NODE_DIR: dir, K3S_SSH: "root@node", REPO: "o/swag-server", RV_POLL: "1", ...extraEnv },
+        env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: dir, NODE_DIR: dir, K3S_SSH: "root@node", REPO: "o/swag-server", RV_POLL: "1", REVIEW_PIPELINE_HOME: dir, ...extraEnv },
       });
       let stdout = "";
       let stderr = "";
@@ -1562,7 +1681,7 @@ test("rv_k3s.sh builds the PR's kept pod on the first run, wipes the image's tre
   assert.ok(calls.indexOf("ctr images ls") < calls.indexOf("create -f -"), "the image is back in k3s before the pod needs it");
   assert.match(calls, /kubectl -n review-env create -f -/);
   // the image holds the tree it was built from: a module the PR deleted must not survive into the run
-  assert.match(calls, new RegExp(`exec -i ${KEEP} -c runner -- sh -c 'cd /usr/src/app && find \\. -mindepth 1 -maxdepth 1 ! -name \\.venv -exec rm -rf \\{\\} \\+ && tar -x -o -C /usr/src/app'`));
+  assert.match(calls, new RegExp(`exec -i ${KEEP} -c runner -- sh -c 'cd /usr/src/app && find \\. -mindepth 1 -maxdepth 1 ! -name \\.venv -exec rm -rf \\{\\} \\+ && tar -xz -o -C /usr/src/app'`));
   assert.doesNotMatch(calls, /delete pod/);
   assert.ok(calls.indexOf("tar -x") < calls.indexOf("-- sh -s"), "the code goes up before anything runs");
   assert.match(execFileSync("tar", ["-tf", join(node.dir, "shipped.tar")], { encoding: "utf8" }), /marker\.txt/);
@@ -1579,7 +1698,7 @@ test("rv_k3s.sh reuses the kept pod of the PR: no new pod, no setup, the tree sh
   const calls = node.calls();
   assert.doesNotMatch(calls, /create -f -|delete pod|bash -s|ctr images/);
   assert.equal((calls.match(/get pod/g) ?? []).length, 1, "one probe, no queue polling");
-  assert.match(calls, /find \. -mindepth 1 -maxdepth 1 ! -name \.venv -exec rm -rf \{\} \+ && tar -x -o -C \/usr\/src\/app/);
+  assert.match(calls, /find \. -mindepth 1 -maxdepth 1 ! -name \.venv -exec rm -rf \{\} \+ && tar -xz -o -C \/usr\/src\/app/);
   assert.match(readFileSync(join(node.dir, "run.sh"), "utf8"), /cd \/usr\/src\/app\nexec 2>&1\npython -m compileall -q -j 0 -o 0 swag libs tests >\/dev\/null 2>&1 \|\| true\npython -m pytest tests\/x\.py\n$/);
 });
 
@@ -1751,6 +1870,23 @@ test("rv_k3s.sh with K3S_SSH=local talks to kubectl directly, never ssh or the n
   assert.match(readFileSync(join(node.dir, "run.sh"), "utf8"), /python -m pytest tests\/x\.py\n$/);
 });
 
+test("rv_k3s.sh records exit 125 in the ledger when the worktree is missing", async () => {
+  const node = k3sNode([READY]);
+  rmSync(node.wt, { recursive: true });
+  const result = await node.run();
+  assert.equal(result.code, 125);
+  const [row, ...rest] = ledgerRows(node.dir);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([row.code, row.exit, row.component, row.pr, row.message], ["K3S_UNAVAILABLE", 125, "k3s", 19372, "rv_k3s exit 125"]);
+});
+
+test("rv_k3s.sh records exit 124 in the ledger when the run hangs past its limit", async () => {
+  const node = k3sNode([READY]);
+  const result = await node.run({ RV_RUN_TIMEOUT: "2", FAKE_HANG: "1" });
+  assert.equal(result.code, 124);
+  assert.deepEqual(ledgerRows(node.dir).map((row) => [row.code, row.exit]), [["K3S_TIMEOUT", 124]]);
+});
+
 test("rv_k3s.sh refuses a PR that is not a number before it uses it anywhere", async () => {
   const node = k3sNode([READY]);
   const result = await node.run({}, "1|touch /tmp/pwned");
@@ -1802,7 +1938,7 @@ test("run_pr_tests.sh with a k3s host runs on the node, filters the pod's output
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
       const child = spawn("sh", [script, wt, "tests/x.py", "; echo R0::pytest_rc=$?"], {
         cwd: f.root,
-        env: { PATH: `${node.dir}:${process.env.PATH}`, HOME: process.env.HOME, NODE_DIR: node.dir, RV_POLL: "1", ...extraEnv },
+        env: { PATH: `${node.dir}:${process.env.PATH}`, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME, NODE_DIR: node.dir, RV_POLL: "1", ...extraEnv },
       });
       let stdout = "";
       let stderr = "";

@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """check_runs.py [--head SHA] [--changed FILE] <log>...   Each "== ... ==" block of an evidence log must prove the run happened before anyone reads it.
 
 run_pr_tests.sh drops pytest's exit code (replay/rc-loss.txt), so a block without pytest_rc= cannot tell
@@ -71,7 +72,9 @@ say('PASS' if m else 'FAIL', 'trial-vs-develop', f'only on trial = {m.group(1)}'
 # A PR that adds no test has no new test to fail on develop; asking for that block would fail every such PR.
 # Names only: a PR that just edits tests/conftest.py adds no test, so it has no "new test fails on develop" to show.
 TEST_FILE = re.compile(r'(^|/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[jt]sx?$')
-dev = [b for b in mine if re.search(r'(?i)on develop|develop code', b[1]) and re.search(r'\b[1-9]\d* failed', b[2])]
+# The review agent titles this block in English ("new tests on develop code") or Vietnamese
+# ("test mới chạy trên develop"); match both so a Vietnamese title is not a false FAIL.
+dev = [b for b in mine if re.search(r'(?i)on develop|develop code|trên develop', b[1]) and re.search(r'\b[1-9]\d* failed', b[2])]
 if changed is not None and not [f for f in changed if TEST_FILE.search(f)]:
     say('PASS', 'new-tests-on-develop', 'PR không thêm hay đổi file test nào: không có test mới để chạy trên develop')
 elif dev:

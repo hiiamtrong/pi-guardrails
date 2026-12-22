@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """Liệt kê test mới/sửa mà giá trị mong đợi đến từ lời gọi hàm, hoặc là hằng số cần đối chiếu với trạng thái trước
 (AGENTS.local.md:351). Heuristic để buộc xếp loại từng test, không phải phán quyết: #19233 L863 dựng expected sau
 _rebuild của chính PR, còn số viết cứng (1, 3) ở L869 lại khoá đúng việc 7 message còn 3.

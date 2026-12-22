@@ -116,7 +116,8 @@ case "${1:-}" in
     [ -f "$draft" ] || { echo "chưa có bản nháp trên máy: chạy rvctl.sh fetch $NAME $PR trước" >&2; exit 2; }
     [ -f "$dir/reports/reviews/tools/build_payload.py" ] || { echo "chưa có tools trong $dir: chạy /review-pr ở đó một lần" >&2; exit 2; }
     # One post per pull request at a time: a double click must not send two reviews before the first one shows up on GitHub.
-    mkdir -p /tmp/rv/post
+    export POST_DIR=${POST_DIR:-/tmp/rv/post}
+    mkdir -p "$POST_DIR" /tmp/rv/post
     lock=/tmp/rv/post/$PR.lock
     mkdir "$lock" 2>/dev/null || { echo "PR #$PR đang được post ở lần khác, chờ rồi thử lại (nếu chắc không còn lần nào: rmdir $lock)" >&2; exit 2; }
     trap 'rmdir "$lock"' EXIT
@@ -136,12 +137,12 @@ case "${1:-}" in
       mine=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" --jq "[.[] | select(.user.login == \"$REVIEWER\" and .commit_id == \"$head_now\")] | length")
       [ "$mine" = 0 ] || { echo "đã có review của $REVIEWER trên head này, không post trùng" >&2; exit 2; }
       python3 reports/reviews/tools/build_payload.py "$PR" >/dev/null || exit 2
-      shasum -a 256 "/tmp/rv/post/$PR.review.json" > "/tmp/rv/post/$PR.approved.sha256"
-      python3.12 reports/reviews/tools/v2/seen_from_table.py "$draft" > "/tmp/rv/post/$PR.seen"
+      shasum -a 256 "$POST_DIR/$PR.review.json" > "$POST_DIR/$PR.approved.sha256"
+      python3.12 reports/reviews/tools/seen_from_table.py "$draft" > "$POST_DIR/$PR.seen"
       event=$(sed -n 's/.*Planned event: `\([A-Z_]*\)`.*/\1/p' "$draft" | head -1)
       # --yes can sit in any position: the Plugboard button sends it right after the URL, a shell user after the PR number.
-      case " $* " in *" --yes "*) ;; *) echo "post: dry-run (thêm --yes để gửi), payload $(wc -c < "/tmp/rv/post/$PR.review.json" | tr -d ' ') bytes, event $event, head $head_now"; exit 0 ;; esac
-      out=$(gh api "repos/$REPO/pulls/$PR/reviews" -X POST --input "/tmp/rv/post/$PR.review.json") || { echo "post lỗi" >&2; exit 2; }
+      case " $* " in *" --yes "*) ;; *) echo "post: dry-run (thêm --yes để gửi), payload $(wc -c < "$POST_DIR/$PR.review.json" | tr -d ' ') bytes, event $event, head $head_now"; exit 0 ;; esac
+      out=$(gh api "repos/$REPO/pulls/$PR/reviews" -X POST --input "$POST_DIR/$PR.review.json") || { echo "post lỗi" >&2; exit 2; }
       id=$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))')
       mkdir -p "reports/reviews/evidence/$PR"
       printf 'posted %s event=%s review=%s head=%s\n' "$(date -u +%FT%TZ)" "$event" "$id" "$head_now" > "reports/reviews/evidence/$PR/post.txt"

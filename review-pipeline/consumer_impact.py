@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """Structural consumer-impact gate; citations and conclusions still require human review."""
 import argparse
 import json

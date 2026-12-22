@@ -6,32 +6,43 @@
 # EXTRA_DOCKER_ARGS adds docker options, e.g. EXTRA_DOCKER_ARGS="-v $WT/deploy:/usr/src/app/deploy:ro" for tests that read deploy/.
 PR=$1; shift
 T=$(cd "$(dirname "$0")" && pwd)
-REPO=$(cd "$T/../../.." && pwd)
-WT="$REPO/.worktrees/swag-pr-$PR"
+REPO_DIR=$(cd "$T/../../.." && pwd)
+RV_BIN=${RV_BIN:-$T/rv}
+case "$PR" in ''|*[!0-9]*) PRN=$(printf '%s' "$PR" | sed -n 's/.*swag-pr-\([0-9][0-9]*\)\/*$/\1/p') ;; *) PRN=$PR ;; esac
+# Every way this script gives up leaves a line in the error ledger (`rv errors`); a recorder that is missing or broken never changes the exit code.
+die() { echo "$2" >&2; RV="${RV:-}" "$RV_BIN" record --component tests --exit "$1" ${PRN:+--pr "$PRN"} --message "$2" >/dev/null 2>&1 || true; echo "ledger: recorded"; exit "$1"; }  # the marker stops run_tests_rc.sh adding a second line
+WT="$REPO_DIR/.worktrees/swag-pr-$PR"
 [ -d "$PR" ] && WT=$(cd "$PR" && pwd)
-[ -d "$WT" ] || { echo "no worktree at $WT" >&2; exit 1; }
-cd "$REPO"
+[ -d "$WT" ] || die 1 "no worktree at $WT"
+cd "$REPO_DIR"
 # The compose files and the project directory, in one place: `ps` and `rm` must look at the same project, or the cleanup removes the wrong
 # containers (or none). A function, not a string, so a checkout path with spaces still works.
-rv_compose() { docker compose -f "$REPO/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO" "$@"; }
+rv_compose() { docker compose -f "$REPO_DIR/compose.yaml" -f "$T/compose.review.yaml" --project-directory "$REPO_DIR" "$@"; }
 # REVIEW_ENV=k3s (the default once pipeline.json names a "k3sHost") runs the tests in a pod of their own on the k3s node: its own databases,
 # no shared lock, nothing left behind (see k3s/rv_k3s.sh). REVIEW_ENV=local keeps the compose stack on this machine, shared and one run at a time.
-[ -n "${K3S_SSH:-}" ] || { [ ! -f "$T/.pipeline-env" ] || K3S_SSH=$(. "$T/.pipeline-env" >/dev/null 2>&1; printf %s "${K3S_SSH:-}"); export K3S_SSH; }  # read in a subshell: the file also sets REPO, which this script uses for the checkout path
+[ -n "${K3S_SSH:-}" ] || { [ ! -f "$T/.pipeline-env" ] || K3S_SSH=$(. "$T/.pipeline-env" >/dev/null 2>&1; printf %s "${K3S_SSH:-}"); export K3S_SSH; }  # preserve the caller's REPO for the ledger even if the environment file names a different repo
 # No silent fallback to the shared local stack: a run whose .pipeline-env lost K3S_SSH (or was overwritten by another session) used to
 # start the compose databases on this machine, and they stayed up for days after the run. Local is now a deliberate debug choice, so it has to say so.
-[ -n "${K3S_SSH:-}" ] || [ "${REVIEW_ENV:-}" = local ] || {
-  echo "ABORT: K3S_SSH trống nên không biết chạy test ở đâu: đặt \"k3sHost\": \"<user>@<node>\" trong pipeline.json rồi chạy lại /review-pr (file .pipeline-env chỉ có K3S_SSH khi pipeline.json có k3sHost, nên nạp lại file đang thiếu dòng đó thì không thay đổi gì), hoặc đặt REVIEW_ENV=local để chủ động chạy trên compose của máy này" >&2
-  exit 2
-}
+[ -n "${K3S_SSH:-}" ] || [ "${REVIEW_ENV:-}" = local ] || die 2 "ABORT: K3S_SSH trống nên không biết chạy test ở đâu: đặt \"k3sHost\": \"<user>@<node>\" trong pipeline.json rồi chạy lại /review-pr (file .pipeline-env chỉ có K3S_SSH khi pipeline.json có k3sHost, nên nạp lại file đang thiếu dòng đó thì không thay đổi gì), hoặc đặt REVIEW_ENV=local để chủ động chạy trên compose của máy này"
 if [ "${REVIEW_ENV:-$([ -n "${K3S_SSH:-}" ] && echo k3s || echo local)}" = k3s ]; then
   [ -z "${EXTRA_DOCKER_ARGS:-}" ] || echo "cảnh báo: EXTRA_DOCKER_ARGS không dùng với k3s, cả worktree đã được chép lên pod" >&2
   N=$(printf '%s' "$PR" | grep -oE '[0-9]+$' | tail -1)
   RCF=$(mktemp)
   # The driver's own messages go to stderr; only the pod's output passes the same filter as the local run. Its status is kept apart because the pipe loses it.
-  { "$T/k3s/rv_k3s.sh" run swag-server "${N:-0}" "$WT" "${PROBE_LABEL:+export PROBE_LABEL='$PROBE_LABEL'; }python -m pytest -q -s -p no:cacheprovider -rfE $*"; echo $? > "$RCF"; } \
-    | grep -E "passed|failed|error|FAILED|ERROR|Error|assert|R[0-9]+::" | grep -v "Warning\|warn(" | tail -25
+  # RV_BIN=true: this script records the ledger line itself, so rv_k3s.sh must not add a second one.
+  K3S_OUT=$( { RV_BIN=true "$T/k3s/rv_k3s.sh" run swag-server "${N:-0}" "$WT" "${PROBE_LABEL:+export PROBE_LABEL='$PROBE_LABEL'; }python -m pytest -q -s -p no:cacheprovider -rfE $*"; echo $? > "$RCF"; } \
+    | grep -E "passed|failed|error|FAILED|ERROR|Error|assert|R[0-9]+::" | grep -v "Warning\|warn(" | tail -25 )
+  printf '%s\n' "$K3S_OUT"
   rc=$(cat "$RCF"); rm -f "$RCF"
-  case "$rc" in 123|124|125) exit "$rc" ;; esac  # 123 head moved, 124 timeout, 125 the node or pod could not be used; anything else is pytest's, which the caller reads from the output
+  case "$rc" in
+    123|124|125)
+      msg=$(printf '%s\n' "$K3S_OUT" | tail -1)
+      [ -n "$msg" ] || msg="rv_k3s exit $rc"
+      RV="$REPO_DIR" "$RV_BIN" record --component tests --exit "$rc" ${PRN:+--pr "$PRN"} --message "$msg" >/dev/null 2>&1 || true
+      exit "$rc" ;;
+  esac  # anything else is pytest's status, which the caller reads from the output
+  # Mirror the local branch's guard below: a k3s run whose result we cannot confirm used to exit 0 and read as a pass.
+  printf '%s\n' "$K3S_OUT" | grep -qE "[0-9]+ (passed|failed|error)|no tests ran|R[0-9]+::pytest_rc=" || die 125 "UNCONFIRMED RESULT on k3s (rv_k3s exit $rc): no pytest summary or R0 marker in the filtered output; the run's result could not be confirmed (ssh dropped, pod died, or output lost in the filter)"
   exit 0
 fi
 # Every run shares the swag_test databases and redis db 15, so two PRs testing at once would corrupt each other: take turns.
@@ -39,10 +50,10 @@ fi
 # shortcut: two waiters taking over the same stale lock can both run; waiting stops after TESTS_LOCK_WAIT seconds (default 30 min).
 # The time in the queue is not the time of the run: TESTS_RUN_TIMEOUT (default 25 min) starts only once the lock is ours, and a run over it
 # is killed with its container (exit 124), so a hung test cannot keep the databases and the lock until someone notices.
-[ -f "$REPO/compose.yaml" ] || { echo "no compose.yaml in $REPO: run the script from reports/reviews/tools of the review checkout" >&2; exit 2; }
-LOCK="$REPO/reports/reviews/.tests.lock"
+[ -f "$REPO_DIR/compose.yaml" ] || die 2 "no compose.yaml in $REPO_DIR: run the script from reports/reviews/tools of the review checkout"
+LOCK="$REPO_DIR/reports/reviews/.tests.lock"
 CNAME="rvtest-$$"
-TIMEOUT_FLAG="$REPO/reports/reviews/.tests.timeout-$$"
+TIMEOUT_FLAG="$REPO_DIR/reports/reviews/.tests.timeout-$$"
 trap 'exit 1' INT TERM HUP
 # `run --rm` removes only the run container: the services it starts as dependencies stayed up, and on this machine they piled up to about
 # 5 GB in the Kiri VM. Remember what was already running, so the trap removes only what this run started and never another stack's containers.
@@ -61,10 +72,10 @@ waited=0; blind=0
 while ! ln -s "$$" "$LOCK" 2>/dev/null; do
   holder=$(readlink "$LOCK")
   # ln failed but no link to read: a holder that vanished between the two calls, or something that is not our link at that path.
-  [ -n "$holder" ] || { blind=$((blind + 1)); [ "$blind" -lt 5 ] || { echo "ABORT: không tạo được khoá $LOCK (có file lạ ở đó?)" >&2; exit 2; }; sleep 1; continue; }
+  [ -n "$holder" ] || { blind=$((blind + 1)); [ "$blind" -lt 5 ] || die 2 "ABORT: không tạo được khoá $LOCK (có file lạ ở đó?)"; sleep 1; continue; }
   if ps -p "$holder" -o command= 2>/dev/null | grep -q run_pr_tests.sh; then
     [ "$waited" -gt 0 ] || echo "đợi lượt chạy test: pid $holder đang chạy (mọi PR dùng chung DB test)" >&2
-    [ "$waited" -lt "${TESTS_LOCK_WAIT:-1800}" ] || { echo "ABORT: đợi quá ${TESTS_LOCK_WAIT:-1800}s, pid $holder vẫn giữ $LOCK: dừng nó hoặc xoá khoá rồi chạy lại" >&2; exit 2; }
+    [ "$waited" -lt "${TESTS_LOCK_WAIT:-1800}" ] || die 2 "ABORT: đợi quá ${TESTS_LOCK_WAIT:-1800}s, pid $holder vẫn giữ $LOCK: dừng nó hoặc xoá khoá rồi chạy lại"
     waited=$((waited + 1))
     sleep 1
   else
@@ -104,7 +115,7 @@ rv_compose run --rm -T --name "$CNAME" \
   " 2>&1 | grep -E "passed|failed|error|FAILED|ERROR|Error|assert|R[0-9]+::" | grep -v "Warning\|warn(" | tail -25 > "$RESULT"
 cat "$RESULT"
 pkill -P "$WATCH" 2>/dev/null; kill "$WATCH" 2>/dev/null
-[ ! -e "$TIMEOUT_FLAG" ] || { echo "ABORT: test chạy quá ${TESTS_RUN_TIMEOUT:-1500}s (không tính thời gian đợi khoá), đã dừng container $CNAME" >&2; exit 124; }
+[ ! -e "$TIMEOUT_FLAG" ] || die 124 "ABORT: test chạy quá ${TESTS_RUN_TIMEOUT:-1500}s (không tính thời gian đợi khoá), đã dừng container $CNAME"
 # The filter above hides everything but result lines, and the pipe loses pytest's status: a failed install or a crash before pytest started
 # used to end here with empty output and exit 0, which reads as a pass. A run with no pytest summary is an infrastructure failure (125).
-grep -qE "[0-9]+ (passed|failed|error)|no tests ran" "$RESULT" || { echo "NO TEST RESULT: pytest did not print a summary (install or startup failed)" >&2; exit 125; }
+grep -qE "[0-9]+ (passed|failed|error)|no tests ran" "$RESULT" || die 125 "NO TEST RESULT: pytest did not print a summary (install or startup failed)"

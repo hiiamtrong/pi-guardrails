@@ -13,7 +13,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 
 def step(rv, *args, **env):
-    full = dict(os.environ, RV=str(rv), HANDBOOK=str(rv / 'AGENTS.md'), REVIEWER='someone', REPO='o/r', WT_PREFIX='wt-', **env)
+    full = dict(os.environ, RV=str(rv), HANDBOOK=str(rv / 'AGENTS.md'), REVIEWER='someone', REPO='o/r', WT_PREFIX='wt-', REVIEW_PIPELINE_HOME=str(rv), **env)
     return subprocess.run([sys.executable, str(HERE / 'pipeline_step.py'), *args], env=full, capture_output=True, text=True, timeout=60)
 
 

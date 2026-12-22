@@ -204,7 +204,7 @@ class ConsumerImpact(unittest.TestCase):
         self.assertIn('FAIL   consumer', result.stdout)
 
     def test_a_tools_folder_built_before_the_guide_existed_still_prints_it(self):
-        overlay = pathlib.Path(self.tmp.name) / 'tools' / 'v2'
+        overlay = pathlib.Path(self.tmp.name) / 'tools'
         overlay.mkdir(parents=True)
         for item in HERE.iterdir():
             if item.is_file() and item.name not in ('consumer_impact.py', 'consumer-impact.md'):

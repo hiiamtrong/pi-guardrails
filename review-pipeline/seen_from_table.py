@@ -1,3 +1,4 @@
+#!/usr/bin/env python3.12
 """Sinh danh sách id cho guard từ bảng "## Comment đã có" của bản nháp, thay cho `comments_seen.sh --ids` (lệnh đó
 ghi mọi id đang có, kể cả cái chưa ai đọc, nên guard xanh ngay). Đồng thời kiểm từng dòng đã xếp loại thật.
 

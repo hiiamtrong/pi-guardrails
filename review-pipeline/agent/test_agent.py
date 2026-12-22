@@ -202,7 +202,7 @@ done
         self.assertIn('patch secret agent-secrets --type=merge', (self.root / 'ssh-calls').read_text())
 
     def agent_state(self, drafts, posts=(), jobs="", statuses=None):
-        """Runs agent_state.sh with a fake node: the pod side runs its real python over a throwaway checkout."""
+        """Runs agent_state.sh with a fake node: the pod side runs the real scan over a throwaway checkout."""
         checkout = self.root / 'co'
         reviews = checkout / 'reports' / 'reviews'
         (reviews / 'evidence').mkdir(parents=True, exist_ok=True)
@@ -226,7 +226,7 @@ done
 for a; do cmd="$a"; done
 case "$cmd" in
   *jsonpath*) cat {self.root}/jobs.txt ;;
-  *"exec -i"*) arg=$(printf %s "$cmd" | sed "s/.*python3 - '//; s/'$//"); python3 - "$arg" ;;
+  *"exec -i"*) eval "${{cmd#*-- }}" ;;
 esac
 exit 0
 ''')

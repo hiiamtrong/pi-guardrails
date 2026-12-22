@@ -1,11 +1,12 @@
 // rvctl.ts <agent-dir> <verb> ...   The verbs are listed in agent/rvctl.sh.
 import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename } from "node:path";
 import { byBytes, lines, mainAsync, quote, statusOf, Stop } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
+import { k3sNode } from "./k3s.ts";
 
 const NS = "review-agent";
 const POD_HOME = "/Users/hiiamtrong";
@@ -35,13 +36,7 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
   const env = process.env;
   const rules = env.REVIEW_PIPELINE_HOME || `${env.HOME}/.pi/agent/review-pipeline`;
   const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
-  // plugboard runs these from a launchd app with no shell environment: the node is the one the rules already name.
-  const node = env.K3S_SSH || (existsSync(`${rules}/projects`) ? readdirSync(`${rules}/projects`).sort(byBytes) : [])
-    .map((name) => `${rules}/projects/${name}/pipeline.json`)
-    .filter(isFile)
-    .map((path) => String(json(path).k3sHost ?? ""))
-    .find((host) => host && host !== "local");
-  if (!node) throw new Stop("set K3S_SSH (user@host of the k3s node)", 1);
+  const node = k3sNode(env, rules);
 
   const cfg = `${rules}/agent-projects.json`;
   const projects = (): [string, Record<string, string>][] =>

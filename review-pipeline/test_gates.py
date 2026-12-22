@@ -598,6 +598,11 @@ elif 'issues/9' in a[1]:
         code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', extra_env={'NO_TOKEN': '1'})
         self.assertEqual((code, out), (2, 'INTAKE: ABORT no token\n'))
 
+    def test_the_gate_runner_aborts_without_a_reviewer_token_before_any_gate(self):
+        code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True, status=True, extra_env={'NO_TOKEN': '1'})
+        self.assertEqual(code, 2, out)
+        self.assertNotIn('intake', out)
+
     def test_the_worktree_defaults_to_the_review_checkouts_worktrees_dir(self):
         code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True)
         self.assertRegex(out, r'PASS +worktree .*/repo/\.worktrees/wt-9 HEAD=[0-9a-f]{10}')
@@ -915,7 +920,7 @@ class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
     def status_without_worktree(self, **extra):
         handbook = self.dir / 'handbook.md'
         handbook.write_text('x')
-        env = {'PATH': '/usr/bin:/bin', 'RV': str(self.dir), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-',
+        env = {'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'RV': str(self.dir), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-',
                'RV_BIN': str(self.stub), **extra}
         return subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)
 

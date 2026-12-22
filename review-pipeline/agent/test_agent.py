@@ -162,6 +162,38 @@ done
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('thiếu GH_TOKEN_HARVEY', result.stderr)
 
+    def test_secrets_leaves_an_empty_value_out_of_the_patch(self):
+        env = {**self.fake_ssh(), 'HOME': str(self.root / 'home'), 'GH_TOKEN_THEO': 'token', 'GH_TOKEN_HARVEY': 'token',
+               'OPENCODE_API_KEY': 'token', 'CLAUDE_CODE_OAUTH_TOKEN': ''}
+        sent = self.root / 'patch'
+        ssh = self.root / 'ssh-bin/ssh'
+        ssh.write_text(f'#!/bin/sh\ncase "$*" in *"patch secret"*) cat > "{sent}" ;; esac\n')
+        result = run(['bash', str(HERE / 'rvctl.sh'), 'secrets'], env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(sorted(json.loads(sent.read_text())['stringData']), ['GH_TOKEN_HARVEY', 'GH_TOKEN_THEO', 'OPENCODE_API_KEY'])
+
+    def test_ask_sends_the_question_in_the_project_form_too(self):
+        home = self.fixture()
+        (self.root / 'review/reports/reviews').mkdir(parents=True)
+        (self.root / 'review/reports/reviews/10.md').write_text('draft')
+        env = {**self.fake_ssh(), 'HOME': str(home)}
+        pi = self.root / 'ssh-bin/pi'
+        pi.write_text('#!/bin/sh\nfor last; do :; done\nprintf %s "$last"\n')
+        pi.chmod(0o755)
+        for target in (['p', '10'], ['https://github.com/o/r/pull/10']):
+            with self.subTest(target=target):
+                result = run(['bash', str(HERE / 'rvctl.sh'), 'ask', *target, 'why this?'], env=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, 'why this?')
+
+    def test_a_draft_that_could_not_be_fetched_leaves_no_empty_file_behind(self):
+        home = self.fixture()
+        env = {**self.fake_ssh(), 'HOME': str(home)}
+        (self.root / 'ssh-bin/ssh').write_text('#!/bin/sh\nexit 255\n')
+        result = run(['bash', str(HERE / 'rvctl.sh'), 'draft', 'p', '10'], env=env)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertFalse((self.root / 'review/reports/reviews/10.md').exists())
+
     def test_secrets_patches_when_every_required_key_is_there(self):
         env = {**self.fake_ssh(), 'HOME': str(self.root / 'home'), 'GH_TOKEN_THEO': 'token', 'GH_TOKEN_HARVEY': 'token',
                'OPENCODE_API_KEY': 'token', 'NOTION_TOKEN': 'token'}
@@ -302,9 +334,26 @@ exit 0
         self.assertNotIn('__MODEL__', job)
 
     def test_post_directory_is_configurable_without_using_the_shared_tmp_path(self):
-        script = (HERE / 'rvctl.sh').read_text()
-        self.assertIn('POST_DIR=${POST_DIR:-/tmp/rv/post}', script)
-        self.assertIn('lock=/tmp/rv/post/$PR.lock', script)
+        script = (HERE.parent / 'src/agent/rvctl.ts').read_text()
+        self.assertIn('const LOCKS = "/tmp/rv/post";', script)
+        self.assertIn('const postDir = env.POST_DIR || LOCKS;', script)
+        self.assertIn('const lock = `${LOCKS}/${pr}.lock`;', script)
+
+    def test_the_launcher_finds_nvm_node_when_the_caller_has_no_node_on_its_path(self):
+        newest = self.root / 'home/.nvm/versions/node/v24.1.0/bin'
+        older = self.root / 'home/.nvm/versions/node/v9.0.0/bin'
+        for bin_ in (newest, older):
+            bin_.mkdir(parents=True)
+        node = shutil.which('node')
+        assert node
+        (newest / 'node').symlink_to(node)
+        (older / 'node').write_text('#!/bin/sh\necho old-node; exit 9\n')
+        (older / 'node').chmod(0o755)
+        fake = self.fake_ssh()
+        env = {**fake, 'PATH': f'{fake["PATH"].split(":")[0]}:/usr/bin:/bin', 'HOME': str(self.root / 'home')}
+        result = run(['/bin/bash', str(HERE / 'rvctl.sh'), 'status'], env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('get jobs -o wide', (self.root / 'ssh-calls').read_text())
 
     def test_build_payload_respects_post_directory(self):
         reviews = self.root / 'reports/reviews'
@@ -353,9 +402,12 @@ exit 0
 
     def post(self, env, *args):
         # Isolate the fixed lock root in tests without touching /tmp/rv/post on the host.
-        script = self.root / 'rvctl-post-test.sh'
-        script.write_text((HERE / 'rvctl.sh').read_text().replace('/tmp/rv/post', str(self.root / 'shared-post')))
-        return run(['bash', str(script), 'post', POST_URL, *args], env=env)
+        src = self.root / 'engine-src'
+        if not src.exists():
+            shutil.copytree(HERE.parent / 'src', src)
+        script = src / 'agent/rvctl.ts'
+        script.write_text((HERE.parent / 'src/agent/rvctl.ts').read_text().replace('/tmp/rv/post', str(self.root / 'shared-post')))
+        return run(['node', '--experimental-strip-types', '--no-warnings', str(script), str(HERE), 'post', POST_URL, *args], env=env)
 
     def test_post_is_a_dry_run_until_yes_is_given_in_the_button_position(self):
         env = self.post_fixture()
@@ -367,6 +419,15 @@ exit 0
         self.assertEqual(sent.returncode, 0, sent.stderr)
         self.assertIn('review=99', sent.stdout)
         self.assertEqual((self.root / 'calls.txt').read_text(), 'SENT\n')
+        self.assertFalse((self.root / 'shared-post/9901.lock').exists())
+
+    def test_post_stopped_before_sending_sends_nothing_and_releases_the_lock(self):
+        env = self.post_fixture()
+        seen = self.root / 'review/reports/reviews/tools/seen_from_table.py'
+        seen.write_text('import os, signal\nos.kill(os.getppid(), signal.SIGTERM)\n')
+        sent = self.post(env, '--yes')
+        self.assertEqual(sent.returncode, 1, sent.stdout + sent.stderr)
+        self.assertFalse((self.root / 'calls.txt').exists())
         self.assertFalse((self.root / 'shared-post/9901.lock').exists())
 
     def test_post_refuses_a_second_review_on_the_same_head(self):

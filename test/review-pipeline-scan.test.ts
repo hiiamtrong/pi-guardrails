@@ -147,3 +147,75 @@ test("the defaults match the ones check_draft.py still reads from Python", () =>
   const engine = join(import.meta.dirname, "..", "review-pipeline");
   assert.deepEqual(JSON.parse(execFileSync("python3", ["-B", "-c", script, engine], { encoding: "utf8" })), DEFAULTS);
 });
+
+// Fault injection: a git that fails only on `grep`, so the checks after `git diff` and `git show` can be reached and their error path tested.
+function gitFailingOnGrep(t: TestContext): void {
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const dir = mkdtempSync(join(tmpdir(), "rv-git-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "git"), `#!/bin/sh\nfor a in "$@"; do\n  [ "$a" = grep ] && { echo "fatal: injected grep failure" >&2; exit 128; }\ndone\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  process.env.PATH = `${dir}:${before}`;
+  t.after(() => void (process.env.PATH = before));
+}
+
+test("a failed git grep stops the run instead of reading the setting as unread", async (t) => {
+  const wt = repo(t, {}, { "config/app.yaml": "MAX_RETRY_COUNT: 1\n" });
+  gitFailingOnGrep(t);
+  await assert.rejects(triggers(wt), /scan_triggers: git grep 'MAX_RETRY_COUNT' failed: fatal: injected grep failure/);
+});
+
+test("a setting repeated in one config file is reported once, at its first line", async (t) => {
+  const wt = repo(t, {}, { "config/app.yaml": "MAX_RETRY_COUNT: 1\nother:\n  MAX_RETRY_COUNT: 2\n" });
+  assert.equal(await triggers(wt), "CONFIG_UNREAD\tconfig/app.yaml:1\t-\tMAX_RETRY_COUNT\n");
+});
+
+test("a rollout line on the first line of a migration is reported once, by the path rule", async (t) => {
+  const wt = repo(t, {}, { "migrations/0001_index.py": "op.create_index('x')\n" });
+  assert.equal(await triggers(wt), "ROLLOUT_MANUAL\tmigrations/0001_index.py:1\t-\t(deploy file)\n");
+});
+
+test("a file with several changed hunks gets one contract row and one sentry row", async (t) => {
+  const filler = Array.from({ length: 30 }, (_, i) => `x${i} = ${i}`).join("\n");
+  const base = `def a():\n    pass\n${filler}\ndef b():\n    pass\n`;
+  const head = `def a():\n    return secret_value, pagination\n${filler}\ndef b():\n    return pagination, secret_value\n`;
+  const wt = repo(t, { "app/x.py": base }, { "app/x.py": head });
+  process.env.TRIGGERS = JSON.stringify({ sentry: "secret_value" });
+  t.after(() => delete process.env.TRIGGERS);
+  const rows = (await triggers(wt)).split("\n").filter((line) => /^(CONSUMER_CONTRACT|SENTRY_REVIEW)\t/.test(line));
+  assert.deepEqual(rows, [
+    "CONSUMER_CONTRACT\tapp/x.py:1\t-\t(contract heuristic, inspect consumers)",
+    "SENTRY_REVIEW\tapp/x.py:-2\t-\t(sensitive data or Sentry in changed file)",
+  ]);
+});
+
+test("a file with more than three flag lines gets three flag rows", async (t) => {
+  const added = Array.from({ length: 5 }, (_, i) => `FEATURE_FLAG_${i} = True`).join("\n");
+  const wt = repo(t, { "app/flags.py": "x = 0\n" }, { "app/flags.py": `x = 0\n${added}\n` });
+  const rows = (await triggers(wt)).split("\n").filter((line) => line.startsWith("FLAG_SLACK\t"));
+  assert.deepEqual(rows.map((line) => line.split("\t")[1]), ["app/flags.py:2", "app/flags.py:3", "app/flags.py:4"]);
+});
+
+test("a value read on several lines is traced once, at its first use", async (t) => {
+  const wt = repo(t, {}, { "app/a.py": "def first(session):\n    return session.mode or \"x\"\n\ndef second(session):\n    return session.mode or \"y\"\n" });
+  assert.equal(await triggers(wt), "VALUE_ORIGIN\tapp/a.py:2\tfirst\tmode | không có chỗ ghi trong code | return session.mode or \"x\"\n");
+});
+
+test("a value compared in two asserts of one test is listed once", async (t) => {
+  const wt = repo(t, {}, { "tests/test_b.py": "def test_twice(db):\n    expected = rebuild(db)\n    assert count(db) == expected\n    assert total(db) == expected\n" });
+  assert.deepEqual(await scan(wt), ["tests/test_b.py:1\ttest_twice\tfrom-call=expected@L2\tliteral=-"]);
+});
+
+test("two definitions of one test name are each listed at their own line", async (t) => {
+  const wt = repo(t, {}, { "tests/test_c.py": "def test_same():\n    assert f() == (1,)\n\ndef test_same():\n    assert f() == (2,)\n" });
+  assert.deepEqual(await scan(wt), [
+    "tests/test_c.py:1\ttest_same\tfrom-call=-\tliteral=(1,)@L2",
+    "tests/test_c.py:4\ttest_same\tfrom-call=-\tliteral=(2,)@L5",
+  ]);
+});
+
+test("a repeated key in pipeline.json takes its last value, as Python's json does", () => {
+  const flag = loadTriggers('{"flag":"alpha","flag":"beta"}').flag;
+  assert.ok(flag.test("beta"));
+  assert.ok(!flag.test("alpha"));
+});

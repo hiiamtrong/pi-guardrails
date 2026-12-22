@@ -141,10 +141,27 @@ User decision (2026-12-22): commit each shippable increment. No push.
 - `npm run typecheck` is red on the untouched baseline too: 27 `TS7006` implicit-`any` errors in `packages/claude-memory/index.ts`, which this work does not modify and which enters the typecheck through pre-existing import chains (`extensions/review-pipeline.ts` and others). Verified by stashing all changes and re-running typecheck on the clean tree: same 27 errors. Out of scope; not fixed.
 - The 6 pre-existing pytest failures (gate-02 tests run with `PATH=/usr/bin:/bin` while the scripts call `python3.12` by name) remain, out of scope.
 
-### Remaining increments (staged, each must stay green)
+### Increments 3, 4b, 5 and 6: done
 
-- Increment 2: port the scanners. `scan_triggers.ts` reuses `python.ts` `docstringLines`; `scan_expected.ts` maps its heuristic to tree-sitter nodes (test-name column is the gate-relevant output). Compatibility flag for this increment: `pipeline.json` `triggers` values are documented as Python regex syntax (`triggers_config` docstring), so the TypeScript port needs a Python-to-JavaScript regex shim (inline `(?i)`/`(?x)` flags, `(?P<name>)`, `\Z`) with a loud abort on anything unsupported, or a documented migration; this must be tested against every default pattern before the old scanner is removed.
-- Increment 3: `pipeline_status.ts` plus the Item 2 workflow manifest, `pipeline_step.ts`, `pipeline_ui.ts`, the gates (`gate_intake`, `gate_comments`, `comments_seen`), the checks (`check_base`, `check_head`, `check_runs`, `check_impact`, `check_local_paths`), and `seen_from_table.ts`.
-- Increment 4: `build_payload`, `after_post`, `post_guard` (template instantiation becomes CLI arguments, removing the shell quoting surface), `review_board`, `consumer_impact`, and `check_draft`.
-- Increment 5: extension rewiring (spawn the TypeScript entries through node, `assembleTools` per review context, drop the `tools/v2` symlink and v2 overlay), update `test/review-pipeline.test.ts`, add the Item 1 concurrency regression test, update the kept-bash references (`rv_k3s.sh:88`, `run_review.sh:85`, `rvctl.sh:117,139,141`), and `git rm` each old file only after its replacement passes the same behavior tests.
-- Increment 6: agent scripts and Dockerfile (node base), `notion_ticket`/`xlsx_rows`, README/docs, then Item 5 with a fresh independent reviewer.
+- Gates, checks, step runner, pipeline UI, payload builder, post guard, board, Notion/XLSX readers, test runners, k3s driver, image builds and agent scripts are TypeScript. The old names stay as launchers because project steps and Plugboard call them. Commits `53fee08` to `30aab16` on `perf/review-test-pods`, not pushed.
+- Item 1 is met by refusal, not by per-run tool folders: while an open review uses the assembled tools folder, a review whose engine or overrides differ is refused, identical builds share it (`d1c9303`). The `tools/v2` link and overlay are gone (`9bc008b`), and a leftover `tools/v2/` in a rules folder is refused. No project on this machine has one.
+- Items 2 and 3 are `review_step action=prepare` (`4470b99`, `954af6b`): a manifest and one log per operation, the optional `checks` list of `pipeline.json`, no step passed.
+- Item 4: the existing payload pin and post guard are kept, with one more regression for an unapproved payload (`8d00afb`). No webhook or scheduler was added.
+
+### Kept in Python or Bash on purpose
+
+- The agent image keeps the `python:3.12` base. The planned switch to a node base assumed no script calls `python3.12` by name, which is false: the `.py` launchers are Python, and projects override `build_payload.py`, `check_draft_opc.py` and `impact_map*.py`.
+- `k3s/profiles/*.setup.sh` run inside the project's own test pod with its libraries (alembic and others). They are project infrastructure.
+- `ts_bridge.py` and the `test_*.py` files stay: they are the behaviour tests the port was checked against.
+- `python3` in `src/agent/rvctl.ts` matches the Bash original.
+
+### Review findings on prepare (fixed in `954af6b`)
+
+- A check inherited GitHub tokens already exported in the session. All `GH_*TOKEN`, `GITHUB_*TOKEN` and `*_GIT_TOKEN` variables are now removed. Not covered: in the agent pod a process of the same user can still read the `gh` `hosts.yml`, the PR's tests run in a separate pod.
+- A second `prepare` of the same PR renamed the folder the first was writing into. A per-PR lock now refuses it with exit 3.
+
+### Not done, needs authorization or a decision
+
+- No real review run, so no token or latency figure is claimed.
+- The agent image was not rebuilt (deployment). The pod runs the tree baked into its image until then.
+- The swag-server project's `reference/tools.md:92` still names `tools/slack_clip/copy_for_slack.sh`, removed in `47caba0`. The replacement is `slack-clip <draft.md>`. The file is outside this repo.

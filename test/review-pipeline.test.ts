@@ -39,11 +39,13 @@ if cmd == "begin":
 elif cmd == "done":
     if len(sys.argv) > 3 and sys.argv[3] == "05":
         print("VERDICT bước 05 draft: " + os.environ.get("STUB_05", "pass"))
+    elif len(sys.argv) > 3 and sys.argv[3] == "03":
+        print("VERDICT bước 03 verify: " + os.environ.get("STUB_03", "pass"))
     else:
         print("VERDICT bước 01 comments: fail")
         sys.exit(10)
 elif cmd == "prepare":
-    print("==== prepare " + " ".join(sys.argv[2:]) + " checks=" + os.environ.get("CHECKS", "-"))
+    print("==== prepare " + " ".join(sys.argv[2:]))
     code = int(os.environ.get("STUB_PREPARE", "0"))
     if code == 5:
         print("HEAD_MOVED: #" + pr, file=sys.stderr)
@@ -341,9 +343,7 @@ test("readPolicy merges pipeline.json with the project over global, and rejects 
   writeFileSync(join(f.globalRules, "pipeline.json"), JSON.stringify({ worktreePrefix: "g-", impactSections: 8, gates: ["00", "06"] }));
   writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify({ worktreePrefix: "p-", draftCheck: "check.py", authorPattern: "^(a|b)-", baseBranch: "release/1.x" }));
   assert.deepEqual(readPolicy(ruleRoots(f.root)), { worktreePrefix: "p-", impactSections: 8, gates: ["00", "06"], draftCheck: "check.py", authorPattern: "^(a|b)-", baseBranch: "release/1.x" });
-  writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify({ checks: [["run_tests_rc.sh", "{pr}"], ["run_go_tests.sh"]] }));
-  assert.deepEqual(readPolicy(ruleRoots(f.root)).checks, [["run_tests_rc.sh", "{pr}"], ["run_go_tests.sh"]]);
-  for (const bad of [{ checks: "x" }, { checks: [[]] }, { checks: ["run.sh"] }, { checks: [["../run.sh"]] }, { checks: [["run.sh", 1]] }, { gate: ["00"] }, { gates: ["99"] }, { impactSections: 0 }, { draftCheck: "../x.py" }, { worktreePrefix: 3 }, { authorPattern: "" }, { authorPattern: "(" }, { authorPattern: "^x-[[:alnum:]]+$" }, { authorPattern: 5 }, { k3sHost: "k3s" }, { k3sHost: "root@k3s; rm -rf /" }, { k3sHost: 3 }, { k3sHost: "locals" }, { k3sHost: "Local" }, { baseBranch: "" }, { baseBranch: "a b" }, { baseBranch: "-x" }, { baseBranch: 3 }]) {
+  for (const bad of [{ checks: [["run.sh"]] }, { gate: ["00"] }, { gates: ["99"] }, { impactSections: 0 }, { draftCheck: "../x.py" }, { worktreePrefix: 3 }, { authorPattern: "" }, { authorPattern: "(" }, { authorPattern: "^x-[[:alnum:]]+$" }, { authorPattern: 5 }, { k3sHost: "k3s" }, { k3sHost: "root@k3s; rm -rf /" }, { k3sHost: 3 }, { k3sHost: "locals" }, { k3sHost: "Local" }, { baseBranch: "" }, { baseBranch: "a b" }, { baseBranch: "-x" }, { baseBranch: 3 }]) {
     writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify(bad));
     assert.throws(() => readPolicy(ruleRoots(f.root)), /lạ hoặc giá trị sai kiểu/);
   }
@@ -805,13 +805,60 @@ test("review_start refuses a bad link, a checkout that is not the PR's repo and 
   handlers.session_shutdown();
 });
 
-test("review_step action=prepare takes no step, passes the configured checks and reports a red result as text", async () => {
+test("a foreground review that stops before step 05 without a blocker is reminded once per step", async () => {
   const { root } = repo();
-  writeFileSync(join(projectRulesDir(root), "pipeline.json"), JSON.stringify({ checks: [["run_tests_rc.sh", "{pr}", "tests/"]] }));
+  const { tools, handlers, sent } = setup();
+  const settle = (aborted = false) => handlers.agent_settled({ aborted } as never);
+  const start = (background: boolean) =>
+    inCheckout(root, () => tools.review_start!("1", { link: "https://github.com/swaglive/swag-server/pull/19233", background }));
+  const step = (action: string, num: string, message?: string) => tools.review_step!("2", { action, step: num, pr: "19233", message });
+  try {
+    await start(false);
+    settle();
+    assert.equal(sent.length, 0, "a run that touched no step is not a stopped review");
+    await step("done", "01");
+    settle();
+    assert.equal(sent.length, 0, "a red gate may be a real blocker");
+    process.env.STUB_03 = "manual";
+    await step("done", "03");
+    settle();
+    assert.equal(sent.length, 0, "a manual verdict waits for a person");
+    delete process.env.STUB_03;
+    await step("note", "03", "đang làm");
+    settle(true);
+    assert.equal(sent.length, 0, "Escape means the user took over");
+    await step("done", "03");
+    await step("note", "03", "tạm dừng");
+    settle();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0], /không phải OK post.*#19233 dừng ở bước 03/);
+    await step("note", "03", "blocker: thiếu skill");
+    settle();
+    assert.equal(sent.length, 1, "one reminder per step");
+    await step("start", "04");
+    settle();
+    assert.equal(sent.length, 2);
+    await step("done", "05");
+    settle();
+    assert.equal(sent.length, 2, "after step 05 the reviewer reads the draft");
+  } finally {
+    delete process.env.STUB_03;
+    handlers.session_shutdown();
+  }
+  const other = setup();
+  await inCheckout(root, () => other.tools.review_start!("1", { link: "https://github.com/swaglive/swag-server/pull/19233", background: true }));
+  await other.tools.review_step!("2", { action: "start", step: "03", pr: "19233" });
+  other.handlers.agent_settled({ aborted: false } as never);
+  assert.equal(other.sent.length, 0, "a background review belongs to its runner");
+  other.handlers.session_shutdown();
+});
+
+test("review_step action=prepare takes no step and reports a red result as text", async () => {
+  const { root } = repo();
   const { tools, handlers } = setup();
   await inCheckout(root, () => tools.review_start!("1", { link: "https://github.com/swaglive/swag-server/pull/19233", background: false }));
   const prepare = () => tools.review_step!("2", { action: "prepare", pr: "19233" });
-  assert.equal((await prepare()).content[0].text, '==== prepare 19233 checks=[["run_tests_rc.sh","{pr}","tests/"]]');
+  assert.equal((await prepare()).content[0].text, '==== prepare 19233');
   try {
     process.env.STUB_PREPARE = "10";
     assert.match((await prepare()).content[0].text, /^==== prepare 19233/, "a failed operation is a result, not a tool error");

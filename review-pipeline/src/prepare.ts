@@ -1,4 +1,4 @@
-// prepare <PR>: runs the repeatable collection, records the configured checks as blocked, and writes evidence/<PR>/prepare/manifest.json
+// prepare <PR>: runs the repeatable collection and writes evidence/<PR>/prepare/manifest.json
 // with one raw log per operation. It collects only: no step is passed, no head is recorded, and the gates stay the verdict.
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -26,19 +26,6 @@ function scriptStatus(code: number): Status {
   if (code === 124) return "timeout";
   if (code === 125 || code === 3) return "infra";
   return "fail";
-}
-
-function parseChecks(text: string | undefined): string[][] {
-  if (!text) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = undefined;
-  }
-  const valid = Array.isArray(parsed) && parsed.every((check) => Array.isArray(check) && check.every((part) => typeof part === "string") && /^[\w.-]+$/.test(check[0] ?? ""));
-  if (!valid) throw new Stop("ABORT: CHECKS không đúng dạng [[script, tham số...]]", 2);
-  return parsed as string[][];
 }
 
 // One prepare per PR and checkout: a second run would rename the folder the first one is still writing into.
@@ -95,7 +82,6 @@ export async function prepare(tools: string, pr: string): Promise<number> {
   delete process.env.WORK; // gate_intake records the head under WORK, which only step 00 may do
   const wt = process.env.WT || `${rv}/.worktrees/${need("WT_PREFIX")}${pr}`;
   const baseBranch = process.env.BASE_BRANCH || "develop";
-  const checks = parseChecks(process.env.CHECKS);
   const stepTimeout = seconds("PREPARE_TIMEOUT", 600);
 
   if (!statSync(wt, { throwIfNoEntry: false })?.isDirectory()) {
@@ -125,7 +111,7 @@ export async function prepare(tools: string, pr: string): Promise<number> {
     status: "running" as "running" | "pass" | "fail" | "head_moved" | "interrupted",
     startedAt: new Date().toISOString(),
     finishedAt: null as string | null,
-    inputs: { worktree: wt, tools, runner, triggers: process.env.TRIGGERS ?? null, checks },
+    inputs: { worktree: wt, tools, runner, triggers: process.env.TRIGGERS ?? null },
     operations: [] as Operation[],
   };
   const save = () => {
@@ -154,7 +140,7 @@ export async function prepare(tools: string, pr: string): Promise<number> {
   const operation = async (
     name: string,
     command: string[],
-    options: { artifact?: string; blocked?: string } = {},
+    options: { artifact?: string } = {},
   ): Promise<Operation> => {
     const log = join(dir, `${String(manifest.operations.length + 1).padStart(2, "0")}-${name}.log`);
     const artifact = options.artifact ? join(dir, options.artifact) : undefined;
@@ -163,12 +149,6 @@ export async function prepare(tools: string, pr: string): Promise<number> {
     writeFileSync(log, "");
     await new Promise((resume) => setImmediate(resume)); // lets a stop that arrived during a sync call be handled first
     if (stopped || manifest.status === "head_moved") {
-      save();
-      return entry;
-    }
-    if (options.blocked) {
-      writeFileSync(log, `${options.blocked}\n`);
-      entry.status = "abort";
       save();
       return entry;
     }
@@ -235,10 +215,6 @@ export async function prepare(tools: string, pr: string): Promise<number> {
     await operation("changed", ["git", "-C", wt, "-c", "core.quotepath=false", "diff", "--name-only", base, head], { artifact: "changed.txt" });
     await scan("scan_triggers", "triggers.tsv", [wt, base, head, join(dir, "description.txt")]);
     await scan("scan_expected", "expected.tsv", [wt, base, head]);
-    for (const [index, [script, ...args]] of checks.entries()) {
-      const command = [join(tools, script!), ...args.map((arg) => arg.replaceAll("{pr}", pr))];
-      await operation(`check-${index + 1}`, command, { blocked: "ABORT: configured checks require an isolated runner; no check was executed" });
-    }
     await headNow("remote-head-after");
   } finally {
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(signal, interrupt);

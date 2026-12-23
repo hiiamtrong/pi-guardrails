@@ -43,7 +43,7 @@ esac`);
   script(join(tools, "gate_intake.sh"), 'echo "INTAKE: PASS WORK=${WORK:-none}"');
   script(join(tools, "comments_seen.sh"), "printf '11\\t01-01T00:00\\n'");
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RV: rv, REPO: "o/r", REVIEWER: "me", HANDBOOK: join(root, "handbook"), WT_PREFIX: "x-pr-" };
-  for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "CHECKS", "WT", "BASE_BRANCH", "TRIGGERS", "REVIEW_ENV", "K3S_SSH", "PREPARE_TIMEOUT"]) delete env[key];
+  for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "WT", "BASE_BRANCH", "TRIGGERS", "REVIEW_ENV", "K3S_SSH", "PREPARE_TIMEOUT"]) delete env[key];
   const dir = join(rv, "reports", "reviews", "evidence", "7", "prepare");
   const run = (extra: NodeJS.ProcessEnv = {}, pr = "7") => spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", STEP, tools, "prepare", pr], { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
   const manifest = () => JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));
@@ -85,7 +85,7 @@ test("prepare writes a manifest with head, base, timing, logs and artifacts, and
   assert.equal(readFileSync(join(f.dir, "..", kept[0]!, "comments.tsv"), "utf8"), "11\t01-01T00:00\n");
 });
 
-test("prepare stops with HEAD_MOVED when GitHub has another head, before and after the checks", (t) => {
+test("prepare stops with HEAD_MOVED when GitHub has another head, before and after the collection", (t) => {
   const f = fixture(t);
   writeFileSync(join(f.root, "head"), "0".repeat(40));
   const before = f.run();
@@ -102,28 +102,9 @@ test("prepare stops with HEAD_MOVED when GitHub has another head, before and aft
   *.body) echo "a description" ;;
   *) exit 1 ;;
 esac`);
-  const after = f.run({ CHECKS: JSON.stringify([["move.sh"]]) });
+  const after = f.run();
   assert.equal(after.status, 5, after.stdout + after.stderr);
-  assert.equal(f.statuses()["check-1"], "abort");
   assert.equal(f.statuses()["remote-head-after"], "head_moved");
-});
-
-test("configured checks are recorded as blocked and never run without isolation", (t) => {
-  const f = fixture(t);
-  const ran = join(f.root, "check-ran");
-  const credential = join(f.root, "hosts.yml");
-  writeFileSync(credential, "fixture-secret");
-  script(join(f.tools, "run_tests_rc.sh"), `cat "${credential}" > "${ran}"`);
-  const done = f.run({ CHECKS: JSON.stringify([["run_tests_rc.sh", "{pr}"], ["missing.sh"]]), GH_CONFIG_DIR: f.root });
-  assert.equal(done.status, 10, done.stdout + done.stderr);
-  const ops = (f.manifest().operations as Operation[]).filter((op) => op.name.startsWith("check-"));
-  assert.deepEqual(ops.map((op) => op.status), ["abort", "abort"]);
-  assert.deepEqual(ops.map((op) => op.exit), [null, null]);
-  assert.deepEqual(ops[0]!.command.slice(1), ["7"]);
-  assert.match(readFileSync(ops[0]!.log, "utf8"), /require an isolated runner/);
-  assert.equal(existsSync(ran), false, "the check cannot read the fixture credential");
-  assert.equal(f.manifest().status, "fail");
-  assert.equal(f.statuses()["remote-head-after"], "pass");
 });
 
 test("a failed collection step stays explicit and does not stop the others", (t) => {
@@ -138,11 +119,10 @@ test("a failed collection step stays explicit and does not stop the others", (t)
   assert.equal(f.statuses().scan_expected, "pass");
 });
 
-test("prepare refuses a PR that is not a number, a missing worktree and malformed CHECKS", (t) => {
+test("prepare refuses a PR that is not a number, and a missing worktree", (t) => {
   const f = fixture(t);
   assert.match(f.run({}, "../7").stderr, /PR phải là số/);
   assert.match(f.run({ WT: join(f.root, "gone") }).stderr, /ABORT: worktree .*chưa có/);
-  for (const checks of ["{", '"x"', "[[]]", '[["../x"]]', '[["a", 1]]']) assert.match(f.run({ CHECKS: checks }).stderr, /CHECKS không đúng dạng/, checks);
   assert.match(f.run({ PREPARE_TIMEOUT: "soon" }).stderr, /PREPARE_TIMEOUT phải là số/);
   assert.equal(existsSync(f.dir), false);
 });

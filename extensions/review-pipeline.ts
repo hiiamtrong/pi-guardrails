@@ -139,10 +139,11 @@ type ExtensionAPI = {
   }) => void;
   on: {
     (event: "session_shutdown", handler: (event: { reason: string }) => void): void;
+    (event: "agent_settled", handler: (event: { aborted: boolean }) => void): void;
     (event: "session_start", handler: (event: { reason: string }, ctx: Ctx & { sessionManager: { getBranch: () => { type: string; customType?: string; data?: unknown }[] } }) => void): void;
   };
   appendEntry: (customType: string, data: unknown) => void;
-  sendUserMessage: (text: string) => void;
+  sendUserMessage: (text: string, options?: { deliverAs: "followUp" }) => void;
 };
 type Env = Record<string, string>;
 type Active = {
@@ -154,6 +155,9 @@ type Active = {
   timer?: ReturnType<typeof setInterval>;
   lines?: string[];
   finished?: boolean;
+  // Step this run left with work to do, and the last step it was already reminded about.
+  unfinished?: string;
+  reminded?: string;
 };
 
 const PR_LINK =
@@ -409,7 +413,7 @@ function validPattern(value: string): boolean {
   }
 }
 
-type Policy = { worktreePrefix?: string; gates?: string[]; impactSections?: number; draftCheck?: string; authorPattern?: string; baseBranch?: string; checks?: string[][]; k3sHost?: string; triggers?: Record<string, unknown>; watchPaths?: string };
+type Policy = { worktreePrefix?: string; gates?: string[]; impactSections?: number; draftCheck?: string; authorPattern?: string; baseBranch?: string; k3sHost?: string; triggers?: Record<string, unknown>; watchPaths?: string };
 
 // shortcut: a typo in pipeline.json fails loudly instead of silently turning a gate on or off; no schema library for six keys.
 export function readPolicy(rules: string[]): Policy {
@@ -436,8 +440,6 @@ export function readPolicy(rules: string[]): Policy {
         policy.triggers = { ...policy.triggers, ...(value as Record<string, unknown>) };
       else if (key === "watchPaths" && typeof value === "string" && validPattern(value)) policy.watchPaths = value;
       // Each check names a script and arguments; prepare records it as blocked until an isolated runner is available.
-      else if (key === "checks" && Array.isArray(value) && value.every((check) => Array.isArray(check) && check.every((part) => typeof part === "string") && /^[\w.-]+$/.test(check[0] ?? "")))
-        policy.checks = value as string[][];
       // "local" means the caller already runs in the cluster (the review agent's pod), where `rv k3s` talks to kubectl directly.
       else if (key === "k3sHost" && typeof value === "string" && (value === "local" || /^[\w.-]+@[\w.-]+$/.test(value))) policy.k3sHost = value;
       else throw new Error(`${file}: khóa "${key}" lạ hoặc giá trị sai kiểu`);
@@ -457,7 +459,6 @@ function policyEnv(policy: Policy, repo: string): Env {
     ...(policy.k3sHost ? { K3S_SSH: policy.k3sHost } : {}),
     ...(policy.triggers ? { TRIGGERS: JSON.stringify(policy.triggers) } : {}),
     ...(policy.watchPaths ? { WATCH_PATHS: policy.watchPaths } : {}),
-    ...(policy.checks ? { CHECKS: JSON.stringify(policy.checks) } : {}),
   };
 }
 
@@ -558,8 +559,9 @@ export function kickoff(repo: string, reviewer: string, rules: string[], pr: str
     `- Mọi lần gọi review_step phải kèm pr=${pr}: phiên này có thể đang chạy review PR khác song song.`,
     `- Trước mỗi bước gọi review_step action=start step=<NN> pr=${pr}: tool trả hướng dẫn của bước đó, đọc kỹ rồi làm đúng.`,
     "- Khi chuyển sang việc khác trong bước, gọi review_step action=note với một dòng ngắn để UI hiện bạn đang làm gì.",
-    `- Sau bước 00 có thể gọi review_step action=prepare pr=${pr} một lần: chạy intake, comment, diff, quét trigger, ghi manifest và log vào reports/reviews/evidence/${pr}/prepare/. Các check cấu hình trong pipeline.json chưa chạy: manifest ghi abort cho đến khi có runner cô lập. Gate của từng bước vẫn là kết luận, phần đọc ticket và comment vẫn là việc của bạn.`,
+    `- Sau bước 00 có thể gọi review_step action=prepare pr=${pr} một lần: chạy intake, comment, diff, quét trigger, ghi manifest và log vào reports/reviews/evidence/${pr}/prepare/. Gate của từng bước vẫn là kết luận, phần đọc ticket và comment vẫn là việc của bạn.`,
     "- Hết bước gọi review_step action=done: tool tự chạy gate của bước, kết quả đó là kết luận, không tự khai pass. Gate đỏ thì sửa rồi gọi done lại.",
+    "- Gate máy pass chưa có nghĩa là bước đã hết việc: làm nốt phần kiểm chứng thủ công rồi tự sang bước kế. Trước khi xong bước 05 chỉ dừng khi head đổi, gate đỏ không tự sửa được, thiếu quyền hoặc công cụ, hoặc cần người quyết định; khi đó nói rõ blocker.",
     ...ending,
   ].join("\n");
   if (!background) return text;
@@ -685,7 +687,7 @@ export default function (pi: ExtensionAPI): void {
       name: "review_step",
       label: "Review step",
       description:
-        "Report progress of a /review-pr run. start: begin a step and get its instructions. note: say what you are doing now. done: run that step's gate, whose verdict is final. end: finish the review. prepare: collect intake, comments, diff and trigger scans into a manifest, without passing any step; configured checks are recorded as blocked until an isolated runner is available. Several PRs can be open at once: pass pr to say which.",
+        "Report progress of a /review-pr run. start: begin a step and get its instructions. note: say what you are doing now. done: run that step's gate, whose verdict is final. end: finish the review. prepare: collect intake, comments, diff and trigger scans into a manifest, without passing any step. Several PRs can be open at once: pass pr to say which.",
       promptGuidelines: [
         "During a /review-pr run, call review_step at every step boundary so the live UI shows the current step.",
         "Pass pr=<PR number> on every review_step call; it is required when more than one review is open.",
@@ -726,6 +728,7 @@ export default function (pi: ExtensionAPI): void {
         if (running.has(target.pr))
           throw new Error(`PR #${target.pr} đang có một review_step chạy trong phiên này: đợi nó xong rồi gọi lại, hai bước cùng chạy sẽ giẫm lên evidence, bản nháp và worktree của review`);
         running.add(target.pr);
+        if (!bare) target.unfinished = undefined;
         let result: { code: number; out: string; err: string };
         try {
           const argv = ["pipeline_step", action, target.pr, ...(bare ? [] : [step!])];
@@ -739,6 +742,8 @@ export default function (pi: ExtensionAPI): void {
         if (action === "done" && step === "05" && /VERDICT bước 05\b[^\n]*: (pass|manual)\b/.test(out))
           rmSync(join(gatesDir(target.env.RV, target.pr), "reuse-head.sha"), { force: true });
         if (action === "end") target.finished = true;
+        // A red gate or a manual verdict may need a person, and after step 05 the reviewer reads the draft: those stops are right.
+        if (!bare && (action === "done" ? step! < "05" && /^VERDICT bước [^\n]*: pass\b/m.test(out) : step! <= "05")) target.unfinished = step;
         return {
           content: [{ type: "text", text: out }],
           details: { action, step, code },
@@ -947,6 +952,19 @@ export default function (pi: ExtensionAPI): void {
   });
 
   registerTool();
+  // On #20195 the model ended its turn in step 03 with nothing blocking it. One reminder per step, so a real blocker cannot loop.
+  pi.on("agent_settled", (event) => {
+    for (const review of reviews.values()) {
+      const step = review.unfinished;
+      review.unfinished = undefined;
+      if (!step || event.aborted || review.finished || review.background !== false || review.reminded === step) continue;
+      review.reminded = step;
+      pi.sendUserMessage(
+        `[review-pipeline nhắc tự động, không phải người dùng và không phải OK post] Review #${review.pr} dừng ở bước ${step} khi chưa xong bước 05. Nếu không có blocker thì làm tiếp phần còn lại bằng review_step pr=${review.pr}. Nếu có blocker, đang đợi việc nền hoặc cần người quyết định thì nói rõ một dòng rồi dừng.`,
+        { deliverAs: "followUp" },
+      );
+    }
+  });
   pi.on("session_shutdown", (event) => {
     if (event.reason === "reload") {
       const saved = [...reviews.values()].map(({ pr, env, background, finished }) => ({ pr, root: env.RV, background, finished }));

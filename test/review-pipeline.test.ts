@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { schemaHash } from "../review-pipeline/src/runner/rv_k3s.ts";
 
 process.env.SWAG_REVIEW_PYTHON = "python3";
 
@@ -13,7 +14,8 @@ const { parsePrLink, parseBegin, readPipelineEnv, activeFor, STEP_MS, repoOf, sp
 
 const STUB = `import json, os, pathlib, sys, time
 cmd, pr = sys.argv[1], sys.argv[2]
-work = pathlib.Path(__file__).resolve().parent / "work"
+engine = pathlib.Path(__file__).resolve().parent
+work = engine.with_name(engine.name + "-work")
 work.mkdir(exist_ok=True)
 log = work / "calls.txt"
 with open(log, "a") as f:
@@ -37,6 +39,12 @@ elif cmd == "done":
     else:
         print("VERDICT bước 01 comments: fail")
         sys.exit(10)
+elif cmd == "prepare":
+    print("==== prepare " + " ".join(sys.argv[2:]) + " checks=" + os.environ.get("CHECKS", "-"))
+    code = int(os.environ.get("STUB_PREPARE", "0"))
+    if code == 5:
+        print("HEAD_MOVED: #" + pr, file=sys.stderr)
+    sys.exit(code)
 elif "traceback" in sys.argv:
     print("Traceback (most recent call last): boom", file=sys.stderr)
     sys.exit(1)
@@ -67,7 +75,7 @@ function repo(
   const engine = mkdtempSync(join(tmpdir(), "review-engine-"));
   writeFileSync(join(engine, "pipeline_step.py"), STUB);
   process.env.REVIEW_PIPELINE_ENGINE = engine;
-  return { root, work: join(engine, "work"), engine, globalRules };
+  return { root, work: `${engine}-work`, engine, globalRules };
 }
 
 function setup(entries: { type: string; customType: string; data: unknown }[] = []) {
@@ -187,26 +195,21 @@ test("assembleTools links the engine, lets global then project files override it
   assert.equal(readFileSync(join(tools, "impact_map.py"), "utf8"), "global");
 });
 
-test("assembleTools exposes engine scripts flat and keeps tools/v2 as a link to the same folder", () => {
+test("a project override lands flat in the assembled tools, and one left in the old tools/v2 folder is refused, not skipped", () => {
   const f = repo();
-  assert.equal(assembleTools(f.root, ruleRoots(f.root)), undefined);
-  const tools = join(f.root, "reports", "reviews", "tools");
-  const flat = readFileSync(join(tools, "pipeline_step.py"), "utf8");
-  assert.ok(flat.length > 0);
-  assert.equal(readFileSync(join(tools, "v2", "pipeline_step.py"), "utf8"), flat);
-  assert.equal(readlinkSync(join(tools, "v2")), ".");
-});
-
-test("a project override tools/check_draft_x.py lands flat in the assembled tools, also when it sits in the old tools/v2 folder", () => {
-  const f = repo();
-  mkdirSync(join(projectRulesDir(f.root), "tools", "v2"), { recursive: true });
-  writeFileSync(join(projectRulesDir(f.root), "tools", "check_draft_x.py"), "flat");
-  writeFileSync(join(projectRulesDir(f.root), "tools", "v2", "check_draft_y.py"), "legacy");
+  const overrides = join(projectRulesDir(f.root), "tools");
+  mkdirSync(overrides, { recursive: true });
+  writeFileSync(join(overrides, "check_draft_x.py"), "flat");
   assert.equal(assembleTools(f.root, ruleRoots(f.root)), undefined);
   const tools = join(f.root, "reports", "reviews", "tools");
   assert.equal(readFileSync(join(tools, "check_draft_x.py"), "utf8"), "flat");
-  assert.equal(readFileSync(join(tools, "check_draft_y.py"), "utf8"), "legacy");
-  assert.equal(readlinkSync(join(tools, "v2")), ".");
+  assert.equal(existsSync(join(tools, "v2")), false);
+
+  mkdirSync(join(overrides, "v2"));
+  writeFileSync(join(overrides, "v2", "check_draft_y.py"), "legacy");
+  const before = readlinkSync(tools);
+  assert.match(assembleTools(f.root, ruleRoots(f.root)) ?? "", /tools\/v2 không còn được dùng/);
+  assert.equal(readlinkSync(tools), before);
 });
 
 test("assembleTools replaces a link left by an older version and refuses a real folder it does not manage", () => {
@@ -225,18 +228,52 @@ test("assembleTools replaces a link left by an older version and refuses a real 
   assert.equal(readFileSync(join(realTools, "impact_map.py"), "utf8"), "mine");
 });
 
-test("assembleTools swaps the tools link in one step, drops the folder it replaced, and never removes the engine", () => {
+test("assembleTools keeps the folder when a rebuild would be the same, and swaps it in one step when it differs", () => {
   const f = repo();
   const reviews = join(f.root, "reports", "reviews");
   const tools = join(reviews, "tools");
   assert.equal(assembleTools(f.root, ruleRoots(f.root), { REPO: "o/r" }), undefined);
   const first = readlinkSync(tools);
+  mkdirSync(join(f.engine, "__pycache__"));
   assert.equal(assembleTools(f.root, ruleRoots(f.root), { REPO: "o/r" }), undefined);
+  assert.equal(readlinkSync(tools), first);
+  assert.equal(assembleTools(f.root, ruleRoots(f.root), { REPO: "o/other" }), undefined);
   const second = readlinkSync(tools);
   assert.notEqual(first, second);
   assert.equal(existsSync(first), false);
   assert.deepEqual(readdirSync(reviews).filter((name) => name.startsWith(".tools-") || name.includes(".swap-")), [second.split("/").pop()]);
   assert.equal(existsSync(join(f.engine, "pipeline_step.py")), true);
+});
+
+test("assembleTools does not replace a folder another open review is using", () => {
+  const f = repo();
+  const tools = join(f.root, "reports", "reviews", "tools");
+  const env = { REPO: "o/r" };
+  const build = (pr: string, repoName = env.REPO) => assembleTools(f.root, [], { REPO: repoName }, pr);
+  assert.equal(build("1"), undefined);
+  const first = readlinkSync(tools);
+  assert.equal(build("2"), undefined, "the same build is shared");
+  assert.equal(readlinkSync(tools), first);
+
+  assert.match(build("2", "o/changed") ?? "", /đang được review #1 dùng/);
+  assert.equal(readlinkSync(tools), first);
+  assert.match(readFileSync(join(tools, ".pipeline-env"), "utf8"), /o\/r/);
+
+  const events = writeEvents(f.root, "1", ["begin", "end"]);
+  utimesSync(events, new Date(), new Date(Date.now() + 1000));
+  assert.equal(build("2", "o/changed"), undefined, "an ended review releases the folder");
+  assert.notEqual(readlinkSync(tools), first);
+});
+
+test("assembleTools ignores the claim of a dead process, and waits for no one else's build", () => {
+  const f = repo();
+  const reviews = join(f.root, "reports", "reviews");
+  assert.equal(assembleTools(f.root, [], { REPO: "o/r" }, "1"), undefined);
+  writeFileSync(join(reviews, "evidence", "1", "gates", "claim"), String(spawnSync("true").pid));
+  assert.equal(assembleTools(f.root, [], { REPO: "o/changed" }, "2"), undefined);
+
+  writeFileSync(join(reviews, ".tools.lock"), "1");
+  assert.match(assembleTools(f.root, [], { REPO: "o/r" }, "2") ?? "", /đang dựng reports\/reviews\/tools/);
 });
 
 test("assembleTools writes the environment next to the tools, quoted for sh, and a script run by hand loads it", () => {
@@ -300,7 +337,9 @@ test("readPolicy merges pipeline.json with the project over global, and rejects 
   writeFileSync(join(f.globalRules, "pipeline.json"), JSON.stringify({ worktreePrefix: "g-", impactSections: 8, gates: ["00", "06"] }));
   writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify({ worktreePrefix: "p-", draftCheck: "check.py", authorPattern: "^(a|b)-", baseBranch: "release/1.x" }));
   assert.deepEqual(readPolicy(ruleRoots(f.root)), { worktreePrefix: "p-", impactSections: 8, gates: ["00", "06"], draftCheck: "check.py", authorPattern: "^(a|b)-", baseBranch: "release/1.x" });
-  for (const bad of [{ gate: ["00"] }, { gates: ["99"] }, { impactSections: 0 }, { draftCheck: "../x.py" }, { worktreePrefix: 3 }, { authorPattern: "" }, { authorPattern: "(" }, { authorPattern: 5 }, { k3sHost: "k3s" }, { k3sHost: "root@k3s; rm -rf /" }, { k3sHost: 3 }, { k3sHost: "locals" }, { k3sHost: "Local" }, { baseBranch: "" }, { baseBranch: "a b" }, { baseBranch: "-x" }, { baseBranch: 3 }]) {
+  writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify({ checks: [["run_tests_rc.sh", "{pr}"], ["run_go_tests.sh"]] }));
+  assert.deepEqual(readPolicy(ruleRoots(f.root)).checks, [["run_tests_rc.sh", "{pr}"], ["run_go_tests.sh"]]);
+  for (const bad of [{ checks: "x" }, { checks: [[]] }, { checks: ["run.sh"] }, { checks: [["../run.sh"]] }, { checks: [["run.sh", 1]] }, { gate: ["00"] }, { gates: ["99"] }, { impactSections: 0 }, { draftCheck: "../x.py" }, { worktreePrefix: 3 }, { authorPattern: "" }, { authorPattern: "(" }, { authorPattern: "^x-[[:alnum:]]+$" }, { authorPattern: 5 }, { k3sHost: "k3s" }, { k3sHost: "root@k3s; rm -rf /" }, { k3sHost: 3 }, { k3sHost: "locals" }, { k3sHost: "Local" }, { baseBranch: "" }, { baseBranch: "a b" }, { baseBranch: "-x" }, { baseBranch: 3 }]) {
     writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify(bad));
     assert.throws(() => readPolicy(ruleRoots(f.root)), /lạ hoặc giá trị sai kiểu/);
   }
@@ -762,6 +801,24 @@ test("review_start refuses a bad link, a checkout that is not the PR's repo and 
   handlers.session_shutdown();
 });
 
+test("review_step action=prepare takes no step, passes the configured checks and reports a red result as text", async () => {
+  const { root } = repo();
+  writeFileSync(join(projectRulesDir(root), "pipeline.json"), JSON.stringify({ checks: [["run_tests_rc.sh", "{pr}", "tests/"]] }));
+  const { tools, handlers } = setup();
+  await inCheckout(root, () => tools.review_start!("1", { link: "https://github.com/swaglive/swag-server/pull/19233", background: false }));
+  const prepare = () => tools.review_step!("2", { action: "prepare", pr: "19233" });
+  assert.equal((await prepare()).content[0].text, '==== prepare 19233 checks=[["run_tests_rc.sh","{pr}","tests/"]]');
+  try {
+    process.env.STUB_PREPARE = "10";
+    assert.match((await prepare()).content[0].text, /^==== prepare 19233/, "a failed operation is a result, not a tool error");
+    process.env.STUB_PREPARE = "5";
+    await assert.rejects(prepare(), /^Error: HEAD_MOVED: #19233$/, "a moved head is an error");
+  } finally {
+    delete process.env.STUB_PREPARE;
+  }
+  handlers.session_shutdown();
+});
+
 test("review_board returns the board text for the checkout's repo and reviewer, and says why it cannot", async () => {
   const f = repo();
   writeFileSync(join(f.engine, "review_board.py"), BOARD_STUB);
@@ -1192,7 +1249,7 @@ test("run_pr_tests.sh reads the PR number from the head and the side worktree na
   const rv = mkdtempSync(join(tmpdir(), "rv-prn-"));
   const tools = join(rv, "reports", "reviews", "tools");
   mkdirSync(join(tools, "k3s"), { recursive: true });
-  writeFileSync(join(tools, "run_pr_tests.sh"), readFileSync(engineFile("run_pr_tests.sh")));
+  symlinkSync(engineFile("run_pr_tests.sh"), join(tools, "run_pr_tests.sh"));
   writeFileSync(join(tools, "k3s", "rv_k3s.sh"), `#!/bin/sh\necho "R0::pytest_rc=$3"\n`, { mode: 0o755 });
   for (const [name, pr] of [["swag-pr-19372", "19372"], ["swag-pr-19372-main", "19372"], ["swag-pr-19372-trial2", "19372"], ["develop-2", "0"]]) {
     const wt = join(rv, ".worktrees", name);
@@ -1206,7 +1263,7 @@ test("run_pr_tests.sh records a k3s failure once, with the checkout for the per-
   const rv = mkdtempSync(join(tmpdir(), "rv-k3s-once-"));
   const tools = join(rv, "reports", "reviews", "tools");
   mkdirSync(join(tools, "k3s"), { recursive: true });
-  writeFileSync(join(tools, "run_pr_tests.sh"), readFileSync(engineFile("run_pr_tests.sh")));
+  symlinkSync(engineFile("run_pr_tests.sh"), join(tools, "run_pr_tests.sh"));
   writeFileSync(join(tools, "k3s", "rv_k3s.sh"), `#!/bin/sh\n"$RV_BIN" record --component k3s\nexit 124\n`, { mode: 0o755 });
   const calls = join(rv, "calls.txt");
   writeFileSync(join(rv, "rv-stub"), `#!/bin/sh\necho "$RV $@" >> ${calls}\n`, { mode: 0o755 });
@@ -1628,8 +1685,10 @@ case "$cmd" in
   *"get pod"*)
     n=$(( $(cat "$NODE_DIR/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$NODE_DIR/n"
     line=$(sed -n "\${n}p" "$NODE_DIR/states"); [ -n "$line" ] || line=$(tail -1 "$NODE_DIR/states"); echo "$line" ;;
-  *"create -f -"*) cat > "$NODE_DIR/pod.yaml" ;;
-  *"tar -x"*) cat > "$NODE_DIR/shipped.tar" ;;
+  *"create -f -"*) cat > "$NODE_DIR/pod.yaml"; [ -z "$FAKE_STOP_ON_CREATE" ] || kill -TERM $PPID ;;
+  *"tar -x"*) cat > "$NODE_DIR/shipped.tar"
+    # ssh here is a child of the copy pipeline's sh, whose parent is the driver
+    [ -z "$FAKE_STOP_ON_COPY" ] || { echo $$ > "$NODE_DIR/copy.pid"; kill -TERM $(ps -o ppid= -p $PPID); exec sleep 30; } ;;
   *"bash -s"*) cat > "$NODE_DIR/sweep.sh" ;;
   *"logs"*) echo "mongod: illegal instruction" ;;
   *"sh -s"*)
@@ -1678,6 +1737,56 @@ const linkExists = (path: string) => { try { lstatSync(path); return true; } cat
 
 const READY = "Running True W: T:";
 const PENDING = "Pending False W:ContainerCreating T:";
+
+// Records every async spawn of the driver: a child that is spawned and killed at once leaves no other trace.
+const SPAWN_SPY = `const cp = require("node:child_process");
+const real = cp.spawn;
+cp.spawn = (...args) => { require("node:fs").appendFileSync(process.env.SPAWN_LOG, JSON.stringify(args.slice(0, 2)) + "\\n"); return real(...args); };
+// A slow machine: a 0 ms timer has expired before the loop reaches the poll phase that delivers the signal.
+const timers = require("node:timers/promises");
+const wait = timers.setTimeout;
+timers.setTimeout = (ms, ...rest) => { const due = wait(ms, ...rest); if (!ms) for (const end = Date.now() + 5; Date.now() < end; ); return due; };
+require("node:module").syncBuiltinESMExports();
+`;
+
+test("rv_k3s.sh does not ship the tree when a stop arrived while the pod was being created", async () => {
+  const node = k3sNode([READY]);
+  const spy = join(node.dir, "spy.cjs");
+  const log = join(node.dir, "spawned.txt");
+  writeFileSync(spy, SPAWN_SPY);
+  const result = await node.run({ FAKE_STOP_ON_CREATE: "1", NODE_OPTIONS: `--require ${spy}`, SPAWN_LOG: log });
+  assert.equal(result.code, 125, result.stderr);
+  assert.equal(existsSync(log), false, "nothing is started after the stop");
+  assert.match(node.calls(), new RegExp(`delete pod ${KEEP}`));
+});
+
+test("rv_k3s.sh stops the whole copy pipeline when it is told to stop mid copy", async () => {
+  const node = k3sNode([READY]);
+  const started = Date.now();
+  const result = await node.run({ FAKE_STOP_ON_COPY: "1" });
+  assert.equal(result.code, 125, result.stderr);
+  // an orphan would hold the driver's stdout, and so this promise, for the 30 s it sleeps
+  assert.ok(Date.now() - started < 20_000, "the caller is not left waiting on the copy");
+  const pid = Number(readFileSync(join(node.dir, "copy.pid"), "utf8"));
+  assert.throws(() => process.kill(pid, 0), "no orphan keeps copying into the deleted pod");
+});
+
+test("rv_k3s.sh aborts on a time limit that is not a number", async () => {
+  const node = k3sNode([READY]);
+  const result = await node.run({ RV_RUN_TIMEOUT: "abc" });
+  assert.equal(result.code, 125);
+  assert.match(result.stderr, /RV_RUN_TIMEOUT phải là số/);
+  assert.equal(node.calls(), "");
+});
+
+test("the schema hash does not follow a link the PR commits", () => {
+  const wt = mkdtempSync(join(tmpdir(), "schema-"));
+  mkdirSync(join(wt, "tests"));
+  writeFileSync(join(wt, "real.py"), "x\n");
+  symlinkSync("../real.py", join(wt, "tests", "services.py"));
+  symlinkSync("/", join(wt, "alembic"));
+  assert.equal(schemaHash(wt, ["tests/services.py", "alembic"]), NO_SCHEMA);
+});
 
 test("rv_k3s.sh builds the PR's kept pod on the first run, wipes the image's tree before the worktree lands, sets up, runs, and leaves the pod for the next run", async () => {
   const node = k3sNode([PENDING, READY]);

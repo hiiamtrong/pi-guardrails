@@ -1,7 +1,9 @@
+import hashlib
 import json
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,7 @@ import unittest
 import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
+NODE_DIR = pathlib.Path(str(shutil.which('node'))).parent
 HEAD = 'e008ae0769'
 OLD = '6cfa543ec1'
 
@@ -153,13 +156,77 @@ exit 0
         self.assertIn('pytest_rc=VOID', rows[0])
 
     def test_a_setup_failure_the_shared_runner_recorded_is_counted_once_with_its_pr(self):
-        self.fake.write_text((HERE / 'run_pr_tests.sh').read_text())
-        self.fake.chmod(0o755)
+        self.fake.symlink_to(HERE / 'run_pr_tests.sh')  # linked, as the extension deploys it
         worktree = self.rv / '.worktrees' / 'swag-pr-7'
         worktree.mkdir(parents=True)
         rows = self.rows_after(str(worktree), REVIEW_ENV='local')
         self.assertEqual(len(rows), 1, rows)
         self.assertIn('--exit 2 --pr 7 ', rows[0])
+
+    def test_void_is_recorded_when_the_wrapper_is_called_from_inside_the_tools_folder(self):
+        self.write_fake('exit 127\n')
+        tools = self.fake.parent
+        (tools / 'run_tests_rc.sh').symlink_to(HERE / 'run_tests_rc.sh')
+        calls = self.rv / 'calls'
+        (tools / 'rv').write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+        (tools / 'rv').chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != 'RV_BIN'}
+        env.update(RV=str(self.rv), HANDBOOK=str(self.handbook))
+        result = subprocess.run(['bash', 'run_tests_rc.sh', '20152'], cwd=tools, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn('pytest_rc=VOID', calls.read_text())
+
+
+class PrTestsLocal(unittest.TestCase):
+    """run_pr_tests.sh on the local compose stack, against a fake docker."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        tools = self.root / 'reports' / 'reviews' / 'tools'
+        tools.mkdir(parents=True)
+        (tools / 'run_pr_tests.sh').symlink_to(HERE / 'run_pr_tests.sh')
+        (self.root / 'compose.yaml').write_text('services: {}\n')
+        self.wt = self.root / 'wt'
+        self.wt.mkdir()
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_local(self, docker_cases, **extra_env):
+        docker = self.bin / 'docker'
+        docker.write_text(f'#!/bin/sh\ncase "$*" in\n{docker_cases}\nesac\n')
+        docker.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ('K3S_SSH', 'RV')}
+        env.update(PATH=f'{self.bin}:{os.environ["PATH"]}', REVIEW_ENV='local', RV_BIN='true', **extra_env)
+        return subprocess.run(['bash', str(self.root / 'reports/reviews/tools/run_pr_tests.sh'), str(self.wt)], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_a_stop_sent_while_compose_is_busy_never_starts_the_tests(self):
+        # A child spawned and killed at once leaves no other trace, so record the spawn itself.
+        started = self.root / 'spawned'
+        spy = self.root / 'spy.cjs'
+        spy.write_text(f'''const cp = require("node:child_process");
+const real = cp.spawn;
+cp.spawn = (...args) => {{ require("node:fs").writeFileSync({json.dumps(str(started))}, ""); return real(...args); }};
+require("node:module").syncBuiltinESMExports();
+''')
+        result = self.run_local("""  *"config --format json"*) kill -TERM $PPID; echo '{}' ;;""", NODE_OPTIONS=f'--require {spy}')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(started.exists())
+        self.assertFalse((self.root / 'reports/reviews/.tests.lock').is_symlink())
+
+    def test_output_is_filtered_by_newline_lines_only(self):
+        result = self.run_local("""  *" run "*) printf 'assert x\\rWarning\\n1 passed\\n' ;;""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '1 passed\n')
+
+    def test_a_limit_that_is_not_a_number_stops_before_docker_is_touched(self):
+        for name in ('TESTS_LOCK_WAIT', 'TESTS_RUN_TIMEOUT'):
+            with self.subTest(name=name):
+                result = self.run_local('  *) touch touched ;;', **{name: 'abc'})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('phải là số', result.stderr)
 
 
 class PrTestsK3sGuard(unittest.TestCase):
@@ -171,7 +238,7 @@ class PrTestsK3sGuard(unittest.TestCase):
         (tools / 'k3s').mkdir(parents=True)
         # run_pr_tests.sh resolves REPO from its own location (T/../../..), so the temp root only becomes
         # the repo when the script sits in the deployed reports/reviews/tools layout.
-        (tools / 'run_pr_tests.sh').write_text((HERE / 'run_pr_tests.sh').read_text())
+        (tools / 'run_pr_tests.sh').symlink_to(HERE / 'run_pr_tests.sh')  # linked, as the extension deploys it
         self.stub = tools / 'k3s' / 'rv_k3s.sh'
         self.wt = self.root / 'wt'
         self.wt.mkdir()
@@ -251,7 +318,7 @@ class DocsOnly(unittest.TestCase):
 class ParallelNotes(unittest.TestCase):
     def test_forty_notes_at_once_all_succeed_and_all_land(self):
         with tempfile.TemporaryDirectory() as rv:
-            env = {'RV': rv, 'PATH': '/usr/bin:/bin'}
+            env = {'RV': rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin'}
             procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'note', '1', '00', '--msg', f'n{i}'],
                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(40)]
             results = []
@@ -268,12 +335,12 @@ class ParallelNotes(unittest.TestCase):
 
 
 sys.path.insert(0, str(HERE))
-import pipeline_ui
+from ts_bridge import TsModule
 
 
 def step(rv, *args, check=True, env=None):
     done = subprocess.run([sys.executable, '-I', str(HERE / 'pipeline_step.py'), *args],
-                          env={'RV': rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'REVIEW_PIPELINE_HOME': rv, **(env or {})}, capture_output=True, text=True)
+                          env={'RV': rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'REVIEW_PIPELINE_HOME': rv, **(env or {})}, capture_output=True, text=True)
     if check:
         assert done.returncode == 0, done.stderr
     return done
@@ -383,7 +450,7 @@ class Server(Session):
     def test_two_reviews_started_at_once_each_get_their_own_page(self):
         for _ in range(4):
             procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'begin', pr, '--no-open'],
-                                      env={'RV': self.rv, 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                      env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                      for pr in ('1', '2')]
             for proc in procs:
                 proc.communicate()
@@ -399,13 +466,13 @@ class Server(Session):
     def test_two_begins_for_the_same_review_at_once_start_one_server(self):
         for _ in range(4):
             procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'begin', '1', '--no-open'],
-                                      env={'RV': self.rv, 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                      env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                      for _ in range(2)]
             for proc in procs:
                 proc.communicate()
             self.assertEqual([proc.returncode for proc in procs], [0, 0])
             servers = [line for line in subprocess.run(['ps', '-axo', 'command='], capture_output=True, text=True).stdout.splitlines()
-                       if 'pipeline_ui.py 1 --work' in line and self.rv in line]
+                       if re.search(r'pipeline_ui\.(py|ts) 1 --work', line) and self.rv in line]
             self.assertEqual(len(servers), 1, servers)
             step(self.rv, 'stop', '1')
             step(self.rv, 'end', '1')
@@ -461,79 +528,6 @@ class WaitingStep(Session):
         self.assertEqual((data['next'], data['waiting'], data['done']), ('00', None, []))
 
 
-class PortBinding(unittest.TestCase):
-    def test_a_port_held_on_every_address_is_skipped(self):
-        import socket
-        for _ in range(20):
-            probe = socket.socket()
-            probe.bind(('127.0.0.1', 0))
-            first = probe.getsockname()[1]
-            probe.close()
-            wildcard = socket.socket()
-            wildcard.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                wildcard.bind(('0.0.0.0', first))
-            except OSError:
-                wildcard.close()
-                continue
-            wildcard.listen(1)
-            break
-        else:
-            self.skipTest('no free port')
-        saved = pipeline_ui.PORTS
-        pipeline_ui.PORTS = range(first, first + 2)
-        try:
-            server = pipeline_ui.bind(None, 0)
-        finally:
-            pipeline_ui.PORTS = saved
-            wildcard.close()
-        try:
-            self.assertEqual(server.server_address[1], first + 1)
-        finally:
-            server.server_close()
-
-
-class IdleBanner(unittest.TestCase):
-    def banner(self, idle):
-        now = 10_000.0
-        events = [{'ts': now - idle - 5, 'step': '-', 'state': 'begin'}, {'ts': now - idle - 4, 'step': '03', 'state': 'start', 'msg': 'chạy'},
-                  {'ts': now - idle, 'step': '03', 'state': 'note', 'msg': 'M3 xong'}]
-        steps, meta = pipeline_ui.model(events)
-        return pipeline_ui.banner_of(steps, meta, now)
-
-    def test_recent_activity_shows_the_running_step(self):
-        kind, text = self.banner(60)
-        self.assertEqual(kind, 'run')
-        self.assertIn('Đang ở bước 03', text)
-
-    def test_five_minutes_of_silence_warns_and_keeps_the_last_note(self):
-        kind, text = self.banner(300)
-        self.assertEqual(kind, 'wait')
-        self.assertIn('chưa có ghi chú mới', text)
-        self.assertIn('M3 xong', text)
-
-    def test_a_step_waiting_for_the_human_says_who_and_what(self):
-        events = [{'ts': 1, 'step': '05', 'state': 'start'}, {'ts': 2, 'step': '05', 'state': 'done', 'verdict': 'manual', 'items': []}]
-        steps, meta = pipeline_ui.model(events)
-        self.assertIn('OK post', pipeline_ui.banner_of(steps, meta, 3)[1])
-
-
-class DescriptionHash(unittest.TestCase):
-    def test_the_guard_hashes_raw_bytes_so_it_matches_shasum_on_a_crlf_description(self):
-        template = (HERE / 'post_guard.template.sh').read_text()
-        match = re.search(r'python3\.12 -c "(import hashlib[^"]*)"', template)
-        assert match is not None
-        snippet = match.group(1)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = pathlib.Path(tmp) / 'desc.txt'
-            path.write_bytes(b'## PR\r\nline two\r\n')
-            guard = subprocess.run([sys.executable, '-I', '-c', snippet.replace("$OUT/$D-desc.txt", str(path))],
-                                   capture_output=True, text=True, check=True).stdout.strip()
-            shasum = subprocess.run(['shasum', '-a', '256', str(path)], capture_output=True, text=True, check=True).stdout[:16]
-        self.assertEqual(guard, shasum)
-
-
-
 class StackedBase(unittest.TestCase):
     """gate_intake.sh against a fake gh: the base of a stacked PR is the head ref of the parent PR named in its description."""
 
@@ -541,6 +535,8 @@ class StackedBase(unittest.TestCase):
 import os, sys
 a = sys.argv[1:]
 if a[:2] == ['auth', 'token']:
+    if os.environ.get('NO_TOKEN'):
+        sys.exit(1)
     print('token')
 elif 'pulls/9' in a[1] and '.base.ref' in ' '.join(a):
     print('open false null Sotatek-X ' + os.environ['FAKE_HEAD'] + ' ' + os.environ['FAKE_BASE'])
@@ -577,7 +573,7 @@ elif 'issues/9' in a[1]:
             (bin_dir / 'gh').chmod(0o755)
             handbook = tmp / 'handbook.md'
             handbook.write_text('x')
-            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin', 'RV': str(repo),
+            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:{NODE_DIR}:/usr/bin:/bin', 'RV': str(repo),
                    'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r',
                    'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': base, 'FAKE_BODY': body, 'FAKE_PARENT_REF': parent_ref,
                    **({'WORK': str(work)} if work else {}), **(extra_env or {})}
@@ -589,6 +585,15 @@ elif 'issues/9' in a[1]:
             args = [] if default_wt or status else [str(repo)]
             done = subprocess.run(['/bin/bash', str((script_dir or HERE) / script), '9', *args], capture_output=True, text=True, env=env)
         return done.returncode, done.stdout
+
+    def test_no_reviewer_token_aborts_instead_of_reading_as_the_active_gh_account(self):
+        code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', extra_env={'NO_TOKEN': '1'})
+        self.assertEqual((code, out), (2, 'INTAKE: ABORT no token\n'))
+
+    def test_the_gate_runner_aborts_without_a_reviewer_token_before_any_gate(self):
+        code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True, status=True, extra_env={'NO_TOKEN': '1'})
+        self.assertEqual(code, 2, out)
+        self.assertNotIn('intake', out)
 
     def test_the_worktree_defaults_to_the_review_checkouts_worktrees_dir(self):
         code, out = self.run_gate('develop', '## PR Dependencies\n- None\n', '', default_wt=True)
@@ -622,6 +627,27 @@ elif 'issues/9' in a[1]:
         self.assertEqual(code, 1, out)
         self.assertIn('CONSUMER: FAIL', out)
         self.assertNotRegex(out, r'02 +impact-map +ABORT')
+
+    def trigger_step(self, scanner):
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = pathlib.Path(tmp)
+            for item in HERE.iterdir():
+                (overlay / item.name).symlink_to(item)
+            (overlay / 'scan_triggers.py').write_text(scanner)
+            work = overlay / 'work'
+            work.mkdir()
+            code, _ = self.run_gate('develop', '## PR Dependencies\n- None\n', '', work=work, default_wt=True,
+                                    status=True, extra_env={'GATES': '04'}, script_dir=overlay)
+            rows = work / 'triggers.tsv'
+            return code, rows.read_text() if rows.exists() else ''
+
+    def test_a_project_scanner_override_in_the_tools_folder_still_runs(self):
+        _, rows = self.trigger_step('print("PROJECT_OVERRIDE")\n')
+        self.assertEqual(rows, 'PROJECT_OVERRIDE\n')
+
+    def test_a_scanner_that_exits_zero_without_output_stops_the_run(self):
+        code, _ = self.trigger_step('')
+        self.assertEqual(code, 2)
 
     def manifest_edit(self, repo):
         self.map_edit(repo)
@@ -742,7 +768,7 @@ esac
         self.tmp.cleanup()
 
     def run_step(self, action, step_no, now_head, down=False):
-        env = {'RV': self.rv, 'PATH': f'{self.rv}/bin:/usr/bin:/bin', 'REPO': 'o/r', 'REVIEWER': 'r', 'FAKE_HEAD': now_head,
+        env = {'RV': self.rv, 'PATH': f'{self.rv}/bin:{NODE_DIR}:/usr/bin:/bin', 'REPO': 'o/r', 'REVIEWER': 'r', 'FAKE_HEAD': now_head,
                'PYTHONDONTWRITEBYTECODE': '1', **({'FAKE_GH_DOWN': '1'} if down else {})}
         return subprocess.run([sys.executable, '-I', str(HERE / 'pipeline_step.py'), action, '9', step_no], env=env, capture_output=True, text=True)
 
@@ -753,6 +779,28 @@ esac
         self.assertIn('HEAD_MOVED', done.stderr)
         self.assertIn('aaaaaaaaaa', done.stderr)
         self.assertEqual(json.loads((self.work / 'events.jsonl').read_text().splitlines()[-1])['state'], 'note')
+
+    def script(self, name, *args, without=()):
+        env = {'RV': self.rv, 'PATH': f'{self.rv}/bin:{NODE_DIR}:/usr/bin:/bin', 'REPO': 'o/r', 'REVIEWER': 'r', 'FAKE_HEAD': ''}
+        env = {k: v for k, v in env.items() if k not in without}
+        return subprocess.run(['/bin/bash', str(HERE / name), '9', *args], env=env, capture_output=True, text=True)
+
+    def test_a_head_check_without_a_reviewer_says_nothing(self):
+        (self.work / 'head.sha').write_text('a' * 40 + '\n')
+        done = self.script('check_head.sh', without=('REVIEWER',))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '', ''))
+
+    def test_a_pr_without_comments_lists_nothing(self):
+        for mode in (['--ids'], []):
+            done = self.script('comments_seen.sh', *mode)
+            self.assertEqual((done.returncode, done.stdout), (0, ''), done.stderr)
+
+    def test_a_crash_is_not_reported_as_unseen_comments(self):
+        seen = pathlib.Path(self.rv, 'seen')
+        seen.write_text('')
+        seen.chmod(0)
+        done = self.script('comments_seen.sh', '--unseen', str(seen))
+        self.assertEqual(done.returncode, 2, done.stderr)
 
     def test_done_stops_too_so_a_gate_does_not_pass_on_the_old_head(self):
         (self.work / 'head.sha').write_text('a' * 40 + '\n')
@@ -797,7 +845,7 @@ class LedgerHook(unittest.TestCase):
 
     def done(self, step_no='00', recorder='printf "%s\\n" "$@" > "$ARGV_OUT"\n'):
         stub = self.fake('rv_stub', recorder)
-        env = {'RV': self.rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': str(stub), 'ARGV_OUT': str(self.argv)}
+        env = {'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': str(stub), 'ARGV_OUT': str(self.argv)}
         return subprocess.run([sys.executable, '-I', str(self.tools / 'pipeline_step.py'), 'done', '1', step_no], env=env, capture_output=True, text=True)
 
     def test_abort_item_is_recorded_with_step_and_pr(self):
@@ -855,7 +903,7 @@ class LedgerHook(unittest.TestCase):
         recorded = self.done()
         broken = self.done(recorder='exit 9\n')
         missing = subprocess.run([sys.executable, '-I', str(self.tools / 'pipeline_step.py'), 'done', '1', '00'],
-                                 env={'RV': self.rv, 'PATH': '/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': f'{self.rv}/no-such-rv'}, capture_output=True, text=True)
+                                 env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': f'{self.rv}/no-such-rv'}, capture_output=True, text=True)
         self.assertEqual((recorded.returncode, broken.returncode, missing.returncode), (10, 10, 10))
         self.assertEqual(broken.stdout, recorded.stdout)
         self.assertEqual(missing.stdout, recorded.stdout)
@@ -886,7 +934,7 @@ class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
     def status_without_worktree(self, **extra):
         handbook = self.dir / 'handbook.md'
         handbook.write_text('x')
-        env = {'PATH': '/usr/bin:/bin', 'RV': str(self.dir), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-',
+        env = {'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'RV': str(self.dir), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-',
                'RV_BIN': str(self.stub), **extra}
         return subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)
 
@@ -915,7 +963,8 @@ class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertRegex(out, r'07 +after +FAIL')
         self.assertIn(self.REASON, (self.work / '07-after.log').read_text())
-        items = pipeline_ui.collect(self.work, {m['num']: m['st'] for m in pipeline_ui.ROW.finditer(out)})['07'] or []
+        ui = TsModule('pipeline_ui', 'src')
+        items = ui.collect(str(self.work), ui.row_states(out))['07'] or []
         self.assertEqual([i['st'] for i in items], ['FAIL'])
         self.assertTrue(items[0]['msg'].startswith(self.REASON), items[0]['msg'])
         [call] = self.recorded()
@@ -935,16 +984,28 @@ class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
         self.assertNotIn(self.REASON, (self.work / '07-after.log').read_text())
 
 
+class ScanTs:
+    def call(self, name, *args):
+        script = ("import * as scan from './scan_triggers.ts';"
+                  "const r = await scan[process.argv[1]](...process.argv.slice(2));"
+                  "console.log(JSON.stringify(r instanceof Set ? [...r] : r));")
+        out = subprocess.run(['node', '--input-type=module', '-e', script, name, *args], cwd=HERE / 'src/scan', capture_output=True, text=True, check=True)
+        return json.loads(out.stdout)
+
+    def value_origins(self, root, base, head):
+        return self.call('valueOrigins', root, base, head)
+
+    def reads(self, text):
+        return set(self.call('reads', text))
+
+
 class ValueOrigin(unittest.TestCase):
     """scan_triggers VALUE_ORIGIN and check_draft origin: a value the PR starts reading with a None/default guard must be traced to
     the code that writes it (#19308: the test built a session without a mode, activate_session always writes one)."""
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_draft
-        import scan_triggers
-        cls.cd, cls.st = check_draft, scan_triggers
+        cls.cd, cls.st = TsModule('check_draft'), ScanTs()
 
     def repo(self, files_base, files_head):
         tmp = tempfile.TemporaryDirectory()
@@ -1089,22 +1150,13 @@ class ValueOrigin(unittest.TestCase):
         rows = self.rows({'app/many.py': 'def f(s):\n' + body})
         self.assertEqual(len([r for r in rows if r[1].startswith('app/many.py')]), 15)
 
-    def test_a_source_with_an_invalid_escape_is_scanned_without_a_warning(self):
-        import warnings
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter('always')
-            self.st.docstring_lines('pattern = "\\.py"\n')
-        self.assertEqual(caught, [])
-
 
 class InlineGate(unittest.TestCase):
     """check_draft inline: a finding tied to a line must not live only in the body (#19323 sat four reviews with 0 inline comments)."""
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_draft
-        cls.cd = check_draft
+        cls.cd = TsModule('check_draft')
 
     BLOCK = ('### 1. `app/mod.py` L12 (RIGHT)\n\n**Comment (EN, sẽ post):**\n\nUse the house sentinel:\n\n```suggestion\nX = UNSET\n```\n\n'
              '**Vì sao:** conventions.\n')
@@ -1291,12 +1343,10 @@ class DraftVoice(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_draft
-        cls.cd = check_draft
+        cls.cd = TsModule('check_draft')
 
     def hits(self, text):
-        return [name for pat, name in self.cd.BANNED if re.search(pat, text)]
+        return [name for name, _ in self.cd.banned_hits(text)]
 
     def test_quote_ignores_case_backticks_and_full_stop(self):
         body = 'Your tests pass. The unlink still removes only the `provider` that was asked for.'
@@ -1348,7 +1398,7 @@ class DraftVoice(unittest.TestCase):
             'See `../reports/reviews/19823.md`.',
         ):
             with self.subTest(text=text):
-                self.assertTrue(self.cd.LOCAL_ONLY.findall(text))
+                self.assertTrue(TsModule('local_paths').local_paths([text]))
         for text in (
             'Both tests pin what I asked for: flipping the namespace filter turns one red.',
             'The conflict is in `dual_publish.py` and `realtime.md`, after #19675 changed the same function.',
@@ -1358,7 +1408,7 @@ class DraftVoice(unittest.TestCase):
             'The helper lives in `app/evidence/score.py`.',
         ):
             with self.subTest(text=text):
-                self.assertEqual(self.cd.LOCAL_ONLY.findall(text), [])
+                self.assertEqual(TsModule('local_paths').local_paths([text]), [])
 
     def test_the_project_template_decides_the_points_and_the_budget(self):
         """A project whose draft_template.md numbers five points and sets a body budget is checked against those five,
@@ -1386,9 +1436,7 @@ class SummaryGate(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_draft
-        cls.cd = check_draft
+        cls.cd = TsModule('check_draft')
 
     BODY = '\n'.join(f'{i}. {label}: No' for i, label in enumerate(
         ['Breaks current production behaviour', 'Feature flag', 'Serious bug', 'Architecture', 'Style and conventions', 'AI misuse', 'Hard to follow'], 1))
@@ -1448,6 +1496,10 @@ class SummaryGate(unittest.TestCase):
                 self.assertFalse(self.cd.summary_required())
                 os.environ['RULES'] = tmp
                 self.assertFalse(self.cd.summary_required())
+                pathlib.Path(tmp, 'draft_template.md').write_text('## Tóm tắt cho người duyệt\n')
+                os.environ['RULES'] = os.pathsep.join([tmp, str(HERE)])
+                self.assertTrue(self.cd.summary_required())
+                os.environ['RULES'] = tmp
                 pathlib.Path(tmp, 'draft_template.md').write_text('## PR này làm gì\n')
                 self.assertFalse(self.cd.summary_required())
                 pathlib.Path(tmp, 'draft_template.md').write_text(f'## {self.cd.SUMMARY}\n')
@@ -1474,6 +1526,10 @@ class SummaryGate(unittest.TestCase):
             pathlib.Path(rules, 'draft_template.md').write_text(f'## {self.cd.SUMMARY}\n')
             out = self.run_cli(rules, 'Planned event: `APPROVE`\n\n' + self.BODY + '\n')
             self.assertIn('FAIL   summary ', out)
+
+    def test_main_reads_the_event_from_its_own_line_not_from_a_quote(self):
+        out = self.run_cli('', '> Event: `APPROVE`\n\n- Planned event: `COMMENT`\n\n' + self.BODY + '\n')
+        self.assertIn('Planned event = COMMENT', out)
 
     def test_main_skips_the_summary_gate_for_a_project_that_does_not(self):
         with tempfile.TemporaryDirectory() as rules:
@@ -1507,9 +1563,7 @@ class LocalPaths(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        sys.path.insert(0, str(HERE))
-        import check_local_paths
-        cls.clp = check_local_paths
+        cls.clp = TsModule('local_paths')
 
     def cli(self, *args):
         return subprocess.run([sys.executable, '-I', str(HERE / 'check_local_paths.py'), *args], capture_output=True, text=True)
@@ -1525,16 +1579,16 @@ class LocalPaths(unittest.TestCase):
             ('at `evidence/19823/runs.txt`)', ['evidence/19823/runs.txt']),
         ):
             with self.subTest(text=text):
-                self.assertEqual(self.clp.scan([text]), want)
+                self.assertEqual(self.clp.local_paths([text]), want)
 
     def test_it_leaves_repo_paths_urls_and_pr_numbers_alone(self):
         for text in ('swag/features/livestream/signals.py', 'docs/realtime.md', 'https://github.com/swaglive/swag-server/pull/1',
                      '#19904', 'The helper lives in `app/evidence/score.py`.'):
             with self.subTest(text=text):
-                self.assertEqual(self.clp.scan([text]), [])
+                self.assertEqual(self.clp.local_paths([text]), [])
 
     def test_scan_covers_every_string_in_the_list(self):
-        self.assertEqual(self.clp.scan(['clean', 'at /Users/me/x', 'also ~/.pi/y']), ['/Users/me/x', '~/.pi/y'])
+        self.assertEqual(self.clp.local_paths(['clean', 'at /Users/me/x', 'also ~/.pi/y']), ['/Users/me/x', '~/.pi/y'])
 
     def test_the_cli_exit_codes_and_json(self):
         clean = self.cli('--text', 'see `swag/a.py` L3')
@@ -1563,76 +1617,257 @@ class LocalPaths(unittest.TestCase):
             self.assertEqual(self.cli('--payload', str(review)).returncode, 0)
 
     def test_check_draft_shares_the_pattern(self):
-        import check_draft
-        self.assertIs(check_draft.LOCAL_ONLY, self.clp.LOCAL_ONLY)
+        source = (HERE / 'src/gates/check_draft.ts').read_text()
+        self.assertIn('import { localPaths } from "./local_paths.ts";', source)
 
 
-class PostGuardPayload(unittest.TestCase):
-    """The guard's last check runs on the payload the POST sends, after the pin: a stale payload with a local path stops."""
+class BuildPayload(unittest.TestCase):
+    DRAFT = (
+        'Planned event: `REQUEST_CHANGES`\r\nReviewed head: `' + 'a' * 40 + '`\r\n\r\n## Comment đã có\r\n\r\n'
+        '**Body (EN, sẽ post):**\r\n\r\nTwo things.\r\n\r\n**Vì sao**: x\r\n\r\n'
+        '### 1. `app/x.py` L3-L5 (RIGHT)\r\n\r\n**Comment (EN, sẽ post):**\r\n\r\nLeaks the token.\r\n\r\n**Vì sao**: y\r\n\r\n'
+        'Reply to Joel comment `42`\r\n\r\n**Reply (EN, sẽ post):**\r\n\r\nAgreed.\r\n\r\n**Vì sao**: z\r\n')
 
-    TEMPLATE = (HERE / 'post_guard.template.sh').read_text()
-    PIN = 'shasum -a 256 -c $D.approved.sha256'
+    def build(self, draft_text):
+        import os
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = pathlib.Path(tmp.name)
+        (root / 'tools').mkdir()
+        (root / 'tools/build_payload.py').symlink_to(HERE / 'build_payload.py')
+        (root / '9.md').write_bytes(draft_text.encode())
+        done = subprocess.run([sys.executable, str(root / 'tools/build_payload.py'), '9'], env=dict(os.environ, POST_DIR=str(root / 'post')),
+                              capture_output=True, text=True)
+        return done, root / 'post'
 
-    def guard(self, payloads, template=None):
-        """Run the template's payload check on its own, in a dir holding the given payload files."""
-        template = template or self.TEMPLATE
-        snippet = template[template.index('PAYLOADS='):template.index('echo "guards passed')]
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, payload in payloads.items():
-                pathlib.Path(tmp, name).write_text(json.dumps(payload))
-            script = f'set -u; D=9; TOOLS_DIR={HERE}; fail() {{ echo "ABORT: $*"; exit 1; }}\n{snippet}\necho passed\n'
-            return subprocess.run(['bash', '-c', script], cwd=tmp, capture_output=True, text=True)
+    def test_the_draft_beside_the_linked_tools_folder_becomes_review_and_reply_payloads(self):
+        done, post = self.build(self.DRAFT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        review = json.loads((post / '9.review.json').read_text())
+        self.assertEqual(review, {'commit_id': 'a' * 40, 'event': 'REQUEST_CHANGES', 'body': 'Two things.', 'comments': [
+            {'path': 'app/x.py', 'side': 'RIGHT', 'body': 'Leaks the token.', 'line': 5, 'start_line': 3, 'start_side': 'RIGHT'}]})
+        self.assertEqual((post / '9.reply-42.json').read_text(), '{"body": "Agreed."}')
+        self.assertIn('inline app/x.py L3-L5 RIGHT (16 chars)', done.stdout)
+
+    def test_a_draft_without_a_reviewed_head_builds_nothing(self):
+        done, post = self.build('Planned event: `APPROVE`\n')
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(list(post.glob('*.json')), [])
+
+
+class PostGuard(unittest.TestCase):
+    """The instantiated post guard, end to end against a fake gh: every stop case leaves the post unsent."""
+
+    FAKE_GH = """#!/usr/bin/env python3
+import json, os, sys
+f = json.load(open(os.environ['FAKE_GH_STATE']))
+a = sys.argv[1:]
+if a[:2] == ['auth', 'token']:
+    print('tok')
+    sys.exit(0)
+if os.environ.get('GH_TOKEN') != 'tok':
+    sys.exit(4)
+path = next(x for x in a if x == 'user' or x.startswith('repos/'))
+jq = a[a.index('--jq') + 1]
+key = 'body' if jq == '.body' else 'user' if path == 'user' else 'files' if '/files' in path else 'branch' if '/branches/' in path else 'compare' if '/compare/' in path else 'state'
+if key in f.get('broken', []):
+    sys.exit(1)
+sys.stdout.buffer.write((f[key] + '\\n').encode())
+"""
+
+    DEV = 'd' * 40
+    DRAFT = ('## Comment đã có\n\n| id | ai | nội dung | loại | bằng chứng |\n|---|---|---|---|---|\n'
+             '| inline 5 | joel | x | đúng | ran it |\n')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        for folder in ('bin', 'tools', 'post', 'rv/reports/reviews/tools'):
+            (self.tmp / folder).mkdir(parents=True)
+        self.script('bin/gh', self.FAKE_GH)
+        self.script('tools/rv', '#!/bin/sh\nprintf "%s\\n" "$@" > "' + str(self.tmp / 'ledger.txt') + '"\n')
+        self.script('tools/check_base.sh', '#!/bin/sh\n[ "$3" = develop ]\n')
+        self.script('tools/pipeline_status.sh', '#!/bin/sh\necho "GATE 05 PASS"\n[ "$DRAFT" = "$RV/reports/reviews/9.md" ]\n')
+        self.script('rv/reports/reviews/tools/comments_seen.sh', '#!/bin/sh\nexit 0\n')
+        for name in ('seen_from_table.py', 'check_local_paths.py', 'post_guard.sh'):
+            if (HERE / name).exists():
+                (self.tmp / 'tools' / name).symlink_to(HERE / name)
+        (self.tmp / 'rv/reports/reviews/9.md').write_text(self.DRAFT)
+        self.gh: dict = {'user': 'me', 'state': 'open false ' + 'a' * 40 + ' develop', 'files': 'b.py\na.py', 'branch': self.DEV,
+                   'compare': 'docs/x.md', 'body': '## PR\r\nline two\r'}
+        self.files = ['a.py', 'b.py']
+        self.payload('9.review.json', self.review())
+        self.pin()
+        (self.tmp / 'post/9.seen').write_text('inline:5\n')
+
+    def script(self, name, text):
+        path = self.tmp / name
+        path.write_text(text)
+        path.chmod(0o755)
 
     def review(self, body='Clean body.', inline='Clean inline.'):
         return {'commit_id': 'a' * 40, 'event': 'COMMENT', 'body': body, 'comments': [{'path': 'a.py', 'line': 3, 'body': inline}]}
 
-    def test_a_failed_check_is_reported_to_the_ledger_and_still_stops_the_post(self):
-        lines = {line.split('=')[0].split('(')[0]: line for line in self.TEMPLATE.splitlines()}
-        with tempfile.TemporaryDirectory() as tmp:
-            stub = pathlib.Path(tmp, 'rv')
-            stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGV_OUT"\n')
-            stub.chmod(0o755)
-            script = f'set -u; N=9; RV=/nonexistent; TOOLS_DIR=/nonexistent; {lines["RV_BIN"]}\n{lines["fail"]}\nfail "head moved: a b"\necho not reached\n'
-            done = subprocess.run(['bash', '-c', script], capture_output=True, text=True, env={'PATH': '/usr/bin:/bin', 'RV_BIN': str(stub), 'ARGV_OUT': f'{tmp}/argv.txt'})
-            argv = pathlib.Path(tmp, 'argv.txt').read_text().splitlines()
-        self.assertEqual((done.returncode, done.stdout.strip()), (1, 'ABORT: head moved: a b'))
-        self.assertEqual(argv[:1], ['record'])
-        for pair in (('--component', 'post_guard'), ('--step', '06'), ('--pr', '9'), ('--message', 'ABORT: head moved: a b')):
-            self.assertEqual(argv[argv.index(pair[0]) + 1], pair[1], pair)
+    def payload(self, name, value):
+        (self.tmp / 'post' / name).write_text(value if isinstance(value, str) else json.dumps(value))
 
-    def test_it_runs_after_the_pin_check_and_before_guards_passed(self):
-        order = [self.TEMPLATE.index(s) for s in (self.PIN, 'check_local_paths.py', 'echo "guards passed')]
-        self.assertEqual(order, sorted(order))
+    def pin(self):
+        digest = hashlib.sha256((self.tmp / 'post/9.review.json').read_bytes()).hexdigest()
+        (self.tmp / 'post/9.approved.sha256').write_text(f'{digest}  9.review.json\n')
 
-    def test_a_clean_payload_and_clean_replies_pass(self):
-        done = self.guard({'9.review.json': self.review(), '9.reply-5.json': {'body': 'Thanks, fixed.'}})
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, 'passed'))
+    def files_sha(self):
+        return hashlib.sha256(''.join(f'{name}\n' for name in self.files).encode()).hexdigest()[:16]
 
-    def test_a_local_path_in_the_body_stops_the_post(self):
-        done = self.guard({'9.review.json': self.review(body='Run log in evidence/9/runs.txt.')})
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('ABORT: the payload cites paths only this machine has: ', done.stdout)
-        self.assertIn('evidence/9/runs.txt.', done.stdout)
+    def guard(self, event='COMMENT', dev10=None, desc=None, watch='^db/', template=None):
+        import os
+        desc = desc or hashlib.sha256(b'## PR\r\nline two\r\n').hexdigest()[:16]
+        script = template or (HERE / 'post_guard.template.sh').read_text()
+        for key, value in (('REPO', 'o/r'), ('REVIEWER', 'me'), ('PR', '9'), ('DRAFT', '9'), ('DEV10', dev10 or self.DEV[:10]),
+                           ('EVENT', event), ('FILES_SHA16', self.files_sha()), ('DESC_SHA16', desc)):
+            script = script.replace(f'__{key}__', value)
+        self.script('post/9-guard.sh', script)
+        (self.tmp / 'gh.json').write_text(json.dumps(self.gh))
+        env = {'PATH': f'{self.tmp}/bin:{os.environ["PATH"]}', 'HOME': str(self.tmp), 'RV': str(self.tmp / 'rv'),
+               'TOOLS_DIR': str(self.tmp / 'tools'), 'POST_DIR': str(self.tmp / 'post'), 'FAKE_GH_STATE': str(self.tmp / 'gh.json')}
+        if watch is not None:
+            env.update(BASE_BRANCH='develop', WATCH_PATHS=watch)
+        return subprocess.run(['bash', str(self.tmp / 'post/9-guard.sh')], cwd=self.tmp, env=env, capture_output=True, text=True)
 
-    def test_a_local_path_in_an_inline_comment_stops_the_post(self):
-        done = self.guard({'9.review.json': self.review(inline='See /tmp/rv/post/9.review.json.')})
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('/tmp/rv/post/9.review.json.', done.stdout)
+    def stops(self, message, **options):
+        done = self.guard(**options)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(f'ABORT: {message}', done.stdout)
 
-    def test_a_local_path_in_a_reply_stops_the_post(self):
-        done = self.guard({'9.review.json': self.review(), '9.reply-5.json': {'body': 'ran it in /Users/me/Works/x'}})
-        self.assertEqual(done.returncode, 1)
-        self.assertIn('/Users/me/Works/x', done.stdout)
+    def passes(self, **options):
+        done = self.guard(**options)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('guards passed at ', done.stdout)
+        return done
 
-    def test_an_unreadable_payload_stops_the_post_too(self):
-        done = self.guard({'9.review.json': 'not a review'})
-        self.assertEqual(done.returncode, 1)
+    def test_a_clean_post_passes_and_hashes_the_raw_crlf_description(self):
+        done = self.passes()
+        self.assertIn(f'ICT (head {"a" * 10}, develop {"d" * 10}, pin ', done.stdout)
+        self.assertEqual((self.tmp / 'post/9-desc.txt').read_bytes(), b'## PR\r\nline two\r\n')
+        self.assertFalse((self.tmp / 'ledger.txt').exists())
 
-    def test_without_the_check_the_same_payload_passes(self):
-        """The revert: drop the guard's line and the dirty payload goes through, so the tests above fail for the right reason."""
-        without = '\n'.join(line for line in self.TEMPLATE.split('\n') if not line.startswith('LOCAL='))
-        done = self.guard({'9.review.json': self.review(body='Run log in evidence/9/runs.txt.')}, template=without)
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, 'passed'))
+    def test_an_abort_is_recorded_in_the_ledger(self):
+        self.stops('event is COMMENT, expected APPROVE', event='APPROVE')
+        argv = (self.tmp / 'ledger.txt').read_text().splitlines()
+        self.assertEqual(argv[0], 'record')
+        for flag, value in (('--component', 'post_guard'), ('--step', '06'), ('--pr', '9'),
+                            ('--message', 'ABORT: event is COMMENT, expected APPROVE')):
+            self.assertEqual(argv[argv.index(flag) + 1], value, flag)
+
+    def test_another_accounts_token_stops(self):
+        self.gh['user'] = 'someone-else'
+        self.stops("token is not me's")
+
+    def test_a_moved_head_stops(self):
+        self.gh['state'] = 'open false ' + 'b' * 40 + ' develop'
+        self.stops('PR state changed: open false')
+
+    def test_a_wrong_base_stops(self):
+        self.gh['state'] = 'open false ' + 'a' * 40 + ' main'
+        self.stops('PR base is main: not develop')
+
+    def test_a_changed_file_list_stops(self):
+        self.gh['files'] = 'a.py\nc.py'
+        self.stops("the PR's file list changed: a.py c.py")
+
+    def test_an_api_error_stops(self):
+        for key, message in (('user', 'could not read the user'), ('state', 'could not read the PR'), ('files', "could not list the PR's files"),
+                             ('branch', 'could not read develop'), ('body', 'could not read the description')):
+            self.gh['broken'] = [key]
+            self.stops(message)
+
+    def test_a_changed_description_stops(self):
+        self.gh['body'] = '## PR\nline two'
+        self.stops('description changed')
+
+    def test_a_base_move_is_checked_against_the_watchlist(self):
+        old = 'c' * 10
+        self.gh['compare'] = 'docs/x.md\ndb/y.sql'
+        self.stops(f'develop moved to {"d" * 10} and touched the watchlist: db/y.sql ', dev10=old)
+        self.stops('develop moved to dddddddddd and no watchPaths is set', dev10=old, watch=None)
+        self.gh['compare'] = 'docs/x.md'
+        self.assertIn('(1 files), none on the watchlist', self.passes(dev10=old).stdout)
+        self.gh['compare'] = ''
+        self.stops('develop moved by 0 files', dev10=old)
+        self.gh['broken'] = ['compare']
+        self.stops('could not compare develop', dev10=old)
+
+    def test_a_watch_line_the_project_step_rewrote_wins(self):
+        template = (HERE / 'post_guard.template.sh').read_text()
+        line = next(x for x in template.splitlines() if x.startswith('WATCH='))
+        self.gh['compare'] = 'db/y.sql'
+        self.stops('develop moved to dddddddddd and touched the watchlist: db/y.sql ', dev10='c' * 10, watch=None,
+                   template=template.replace(line, "WATCH='^db/'"))
+
+    def test_a_missing_or_different_seen_list_stops(self):
+        (self.tmp / 'post/9.seen').write_text('inline:5\ninline:6\n')
+        self.stops("9.seen is not the draft's Comment table")
+        (self.tmp / 'post/9.seen').unlink()
+        self.stops('no 9.seen')
+
+    def test_a_red_pipeline_status_stops(self):
+        self.script('tools/pipeline_status.sh', '#!/bin/sh\necho "GATE 05 FAIL something long"\nexit 1\n')
+        self.stops('pipeline_status is red: GATE 05 FAIL somethi ')
+
+    def test_an_unseen_comment_stops_a_bots_too(self):
+        self.script('rv/reports/reviews/tools/comments_seen.sh', '#!/bin/sh\nprintf "inline:7 bot\\nconv:8\\n"\nexit 1\n')
+        self.stops('comments not in the draft (rc=1): inline:7 bot|conv:8\n')
+
+    def test_a_payload_edited_after_the_pin_stops_before_its_content_is_read(self):
+        self.payload('9.review.json', self.review(body='Run log in evidence/9/runs.txt.'))
+        self.stops('payload differs from the approved text')
+
+    def test_a_payload_nobody_approved_stops(self):
+        (self.tmp / 'post/9.approved.sha256').unlink()
+        self.stops('payload differs from the approved text')
+
+    def test_a_local_path_in_the_pinned_payload_or_a_reply_stops(self):
+        for name, payload, cited in (('9.review.json', self.review(body='Run log in evidence/9/runs.txt.'), 'evidence/9/runs.txt'),
+                                     ('9.review.json', self.review(inline='See /tmp/rv/post/9.review.json.'), '/tmp/rv/post/9.review.json'),
+                                     ('9.reply-5.json', {'body': 'ran it in /Users/me/Works/x'}, '/Users/me/Works/x')):
+            self.payload('9.review.json', self.review())
+            (self.tmp / 'post/9.reply-5.json').unlink(missing_ok=True)
+            self.payload(name, payload)
+            self.pin()
+            done = self.guard()
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn('ABORT: the payload cites paths only this machine has: ', done.stdout)
+            self.assertIn(cited, done.stdout)
+
+    def test_a_reply_of_the_wrong_shape_or_unreadable_is_not_read_as_clean(self):
+        for payload in ([], 7, {'body': 7}, {'comments': 'x'}, {'comments': ['x']}, 'not json'):
+            self.payload('9.reply-5.json', payload)
+            self.stops('the payload cites paths only this machine has: ')
+
+    def test_an_unreadable_review_payload_stops(self):
+        self.payload('9.review.json', 'not a review')
+        self.stops('could not read the payload')
+
+    def test_a_broken_watch_regex_stops_instead_of_matching_nothing(self):
+        self.gh['compare'] = 'db/y.sql'
+        self.stops('the watchPaths regex is not valid for grep -E', dev10='c' * 10, watch='db/(')
+
+    def test_an_invalid_comment_table_stops_even_when_the_ids_match(self):
+        (self.tmp / 'rv/reports/reviews/9.md').write_text(self.DRAFT.replace('đúng', 'maybe'))
+        self.stops("9.seen is not the draft's Comment table")
+
+    def test_the_documented_command_gives_the_hash_of_any_file_names(self):
+        names = ['-notes.md', "x';touch pwned;'.py", 'x\nRV_PR_FILES\ntouch pwned\n:', 'tính.py', 'Z.py', 'a.py']
+        self.gh['files'] = '\n'.join(names)
+        template = (HERE / 'post_guard.template.sh').read_text()
+        documented = re.search(r"__FILES_SHA16__ is `gh api [^|]*(\|[^`]*)`", template)
+        assert documented, 'the template header no longer gives the command'
+        command = documented.group(1)
+        done = subprocess.run(['bash', '-c', 'cat ' + command], input=self.gh['files'] + '\n', capture_output=True, text=True, check=True)
+        self.files_sha = lambda: done.stdout.strip()
+        self.passes()
+        self.assertFalse(list(self.tmp.rglob('pwned')))
+        self.assertNotIn('pwned', (self.tmp / 'post/9-guard.sh').read_text())
 
 
 class NonAsciiChangedFile(unittest.TestCase):
@@ -1667,12 +1902,19 @@ class NonAsciiChangedFile(unittest.TestCase):
             (bin_dir / 'gh').chmod(0o755)
             handbook = tmp / 'handbook.md'
             handbook.write_text('x')
-            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook),
+            env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:{NODE_DIR}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook),
                    'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': 'develop', 'FAKE_BODY': 'Fix Link pagination',
                    'FAKE_PARENT_REF': '', 'GATES': '02', 'IMPACT_SECTIONS': '1'}
             done = subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertRegex(done.stdout, r'02 +impact-map +PASS')
+
+
+class Launchers(unittest.TestCase):
+    def test_importing_a_launcher_does_not_start_node(self):
+        code = 'import sys; sys.path.insert(0, sys.argv[1]); import pipeline_step, pipeline_ui; print("still python")'
+        r = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(pathlib.Path(__file__).resolve().parent)], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, 'still python\n'), r.stderr)
 
 
 if __name__ == '__main__':

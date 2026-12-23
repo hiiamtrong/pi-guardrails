@@ -6,8 +6,6 @@ import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import pipeline_step as ps
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -54,30 +52,6 @@ class PolicyTest(unittest.TestCase):
         r = step(self.rv, 'done', '81', '00', GATES='06')
         self.assertNotIn('không có gate máy', r.stdout)
 
-
-
-class WidgetTest(unittest.TestCase):
-    NOW = 1000.0
-
-    def lines(self, *events):
-        return ps.widget_lines('7', [{'ts': ts, 'step': step, 'state': state, 'msg': '', **extra} for ts, step, state, extra in events], self.NOW)
-
-    def test_a_running_step_carries_a_since_mark_instead_of_a_frozen_time(self):
-        lines = self.lines((900.0, '-', 'begin', {}), (940.0, '01', 'start', {}))
-        self.assertIn('{{since:940}}', lines[0])
-        self.assertNotIn('(0s)', lines[0])
-        self.assertIn('▶ 01 comments ({{since:940}})', lines)
-
-    def test_a_finished_step_shows_how_long_it_took_and_one_that_did_not_start_shows_nothing(self):
-        lines = self.lines((900.0, '00', 'start', {}), (912.0, '00', 'done', {'verdict': 'pass', 'items': []}),
-                           (920.0, '04', 'start', {}), (960.0, '04', 'done', {'verdict': 'fail', 'items': [{'st': 'FAIL'}]}))
-        self.assertIn('✔ 00 intake (12s)', lines)
-        self.assertIn('✘ 04 outside-diff (40s) (1 gate đỏ)', lines)
-        self.assertIn('· 02 map', lines)
-
-    def test_a_step_longer_than_a_minute_uses_minutes(self):
-        lines = self.lines((100.0, '03', 'start', {}), (225.0, '03', 'done', {'verdict': 'pass', 'items': []}))
-        self.assertIn('✔ 03 verify (2m05s)', lines)
 
 
 if __name__ == '__main__':

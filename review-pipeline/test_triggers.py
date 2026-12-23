@@ -1,4 +1,3 @@
-import importlib.util
 import io
 import json
 import os
@@ -11,7 +10,7 @@ from contextlib import redirect_stdout
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import triggers_config as tc
+from ts_bridge import TsModule
 
 
 def git(wt, *args):
@@ -39,7 +38,7 @@ def scan(before, after, path='app/x.py', triggers=None, extra=None, description=
         env = {k: v for k, v in os.environ.items() if k != 'TRIGGERS'}
         if triggers is not None:
             env['TRIGGERS'] = json.dumps(triggers)
-        args = [sys.executable, str(HERE / 'scan_triggers.py'), str(wt), 'HEAD~1', 'HEAD']
+        args = ['node', str(HERE / 'src/scan/scan_triggers.ts'), str(wt), 'HEAD~1', 'HEAD']
         if description is not None:
             desc = wt / 'description.txt'
             desc.write_text(description)
@@ -208,18 +207,6 @@ class ConfigUnread(unittest.TestCase):
         self.assertFalse([r for r in rows if r[0] == 'CONFIG_UNREAD'])
 
 
-def load_check_draft():
-    spec = importlib.util.spec_from_file_location('check_draft', HERE / 'check_draft.py')
-    module = importlib.util.module_from_spec(spec)
-    old = sys.argv
-    sys.argv = ['x']
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.argv = old
-    return module
-
-
 class SentryGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -229,7 +216,7 @@ class SentryGate(unittest.TestCase):
         self.evidence.parent.mkdir(parents=True)
         self.head = 'a' * 40
         self.rows = [('SENTRY_REVIEW', 'app/x.py:2', '-', '')]
-        self.cd = load_check_draft()
+        self.cd = TsModule('check_draft')
 
     def run_gate(self, disposition='', event='APPROVE'):
         text = '## Kiểm tra Sentry\n\n' + disposition + '\n'
@@ -286,7 +273,7 @@ class SentryGate(unittest.TestCase):
         git(wt, 'commit', '-qm', 'head')
         head = subprocess.run(['git', '-C', str(wt), 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
         env = dict(os.environ, TRIGGERS=json.dumps({'sentry': 'token'}))
-        scanned = subprocess.run([sys.executable, str(HERE / 'scan_triggers.py'), str(wt), 'HEAD~1', 'HEAD'],
+        scanned = subprocess.run(['node', str(HERE / 'src/scan/scan_triggers.ts'), str(wt), 'HEAD~1', 'HEAD'],
                                  capture_output=True, text=True, env=env, check=True)
         triggers = self.root / 'triggers.tsv'
         triggers.write_text(scanned.stdout)
@@ -320,7 +307,7 @@ class DraftGate(unittest.TestCase):
         (cls.root / 'evidence').mkdir(parents=True)
         (cls.root / 'evidence' / 'both.txt').write_text('before: 7 messages\nafter: 3 messages\n')
         (cls.root / 'evidence' / 'words.txt').write_text('before after\n')
-        cls.cd = load_check_draft()
+        cls.cd = TsModule('check_draft')
 
     @classmethod
     def tearDownClass(cls):

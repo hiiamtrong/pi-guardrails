@@ -7,7 +7,8 @@ import { BATCH, must, pipe } from "./remote.ts";
 
 // Named one by one: whatever else is in ~/.pi/agent, credentials (auth.json, mcp-env.json) and run state among it, stays out of the image.
 const PI_FILES = ["settings.json", "AGENTS.md", "trust.json", "models.json", "auto-router.json", "claude-bridge.json", "claude-bridge-models.json", "github-write-confirm.json", "session-auto-name.json", "hermes-memory-config.json", "keybindings.json", "mcp-adapter.json", "mcp-cache.json", "mcp-npx-cache.json", "prompts", "skills", "agents", "extensions", "memory", "whoami", "pi-subagents", "pi-web-access"];
-const EXCLUDED = ["node_modules", ".git", ".worktrees", "__pycache__", ".*_cache", "bench"];
+// .env holds the GitHub tokens of both reviewers, and the agent that reads untrusted PRs runs on this image.
+const EXCLUDED = ["node_modules", ".git", ".worktrees", "__pycache__", ".*_cache", "bench", ".env*"];
 const DIR = "/root/rv-build/agent";
 
 export async function main([here, named]: string[]): Promise<number> {

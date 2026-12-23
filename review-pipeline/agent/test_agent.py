@@ -266,6 +266,9 @@ require("node:module").syncBuiltinESMExports();
         (source / '.worktrees' / 'other').mkdir(parents=True)
         (source / '.worktrees' / 'other' / '.env').write_text('secret')
         (source / 'keep.txt').write_text('keep')
+        (source / 'pkg').mkdir()
+        for name in ('.env', 'pkg/.env.local'):
+            (source / name).write_text('GH_TOKEN=fixture')
         bin_dir = self.root / 'bin'
         bin_dir.mkdir()
         ssh = bin_dir / 'ssh'
@@ -280,6 +283,7 @@ require("node:module").syncBuiltinESMExports();
             names = tar.getnames()
         self.assertIn('./pi-guardrails/keep.txt', names)
         self.assertFalse(any('.worktrees' in name for name in names))
+        self.assertFalse([name for name in names if '.env' in name])
         self.assertEqual(sorted(name for name in names if name.startswith('./pi-home/.pi/agent/')), ['./pi-home/.pi/agent/settings.json'])
 
     def test_runner_image_is_not_built_from_a_ref_that_does_not_exist(self):

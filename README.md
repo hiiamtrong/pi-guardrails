@@ -34,7 +34,7 @@ The GitHub write and identity gates fail closed when the required condition cann
 ## GitHub write confirmation
 
 - Allows known read-only `gh` commands and GET-only `gh api` calls, including static string argv passed to supported `ctx_execute` subprocess APIs.
-- Confirms `gh` mutations, dynamic subprocess argv, GitHub API POST/PUT/PATCH/DELETE calls, `git push`, and GitHub MCP mutation tools such as review-thread resolution.
+- Confirms `gh` mutations, dynamic subprocess argv, GitHub API POST/PUT/PATCH/DELETE calls, `git push`, and GitHub MCP mutation tools such as review-thread resolution. For Python subprocess calls, a dynamic endpoint is allowed without confirmation only in the fixed form `['gh', 'api', '--method', 'GET', '--paginate', '--', url]` (optionally with `'--slurp'` before `'--'`). The `--` is required so a dynamic endpoint cannot be parsed as a `gh` option. Older dynamic argv without this terminator still requires confirmation and must be updated. Other dynamic argv still requires confirmation.
 - Defaults to confirmation when an action cannot be proven read-only.
 - Redacts GitHub tokens from the confirmation preview.
 - Reads a command the way a shell runs it. Text is not a command: heredoc bodies (unless a shell or interpreter reads them), quoted strings, `# comments`, `echo '... git push ...'` and `which gh` never trigger it, and neither does `git push --dry-run`. Indirect forms do: `eval`, `echo '...' | sh`, `sh <<< '...'`, `python -c`/`node -e`/`perl -e`/`ruby -e` and heredocs fed to an interpreter, `$(which git) push`, simple `name=word` variables, line continuations, `timeout`/`stdbuf`/`setsid` wrappers, and `<(...)`.

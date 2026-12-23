@@ -1042,13 +1042,26 @@ function runtimeGhInvocations(code: string): ShellInvocation[] {
   for (const match of code.matchAll(
     /\bsubprocess\.(?:Popen|call|check_call|check_output|run)\s*\(\s*\[\s*(["'])([^"']*\/?gh(?:\.exe)?)\1\s*,?([\s\S]*?)\]([\s\S]*?)\)/gi,
   )) {
-    const arguments_ = quotedArguments(match[3]);
+    let arguments_ = quotedArguments(match[3]);
+    if (!arguments_) {
+      // A single dynamic endpoint after -- cannot become a gh option.
+      const endpoint = match[3].match(/^([\s\S]*?),\s*[A-Za-z_]\w*\s*,?\s*$/);
+      const prefix = endpoint && quotedArguments(endpoint[1]);
+      if (
+        prefix &&
+        [
+          ["api", "--method", "GET", "--paginate", "--"],
+          ["api", "--method", "GET", "--paginate", "--slurp", "--"],
+        ].some((safe) => safe.length === prefix.length && safe.every((arg, i) => arg === prefix[i]))
+      )
+        arguments_ = [...prefix, "repos/placeholder"];
+    }
     const options = match[4];
     const hasOnlyStaticOptions =
       /^(?:\s*,\s*[A-Za-z_]\w*\s*=\s*(?:True|False|None|["'][^"']*["']|\d+))*\s*,?\s*$/.test(
         options,
       );
-    if (arguments_ && hasOnlyStaticOptions && !/\bshell\s*=/.test(options))
+    if (arguments_ && hasOnlyStaticOptions && !/\b(?:shell|executable)\s*=/.test(options))
       invocations.push({
         tokens: [match[2], ...arguments_],
         executableIndex: 0,

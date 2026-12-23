@@ -93,6 +93,29 @@ test("treats ctx_execute code as a GitHub call only when it makes one", () => {
     assert.equal(asks(ctx("javascript", `const { Octokit } = require("@octokit/rest"); await new Octokit().issues.create({})`)), true);
 });
 
+test("permits a dynamic Python API endpoint only after a fixed GET and option terminator", () => {
+    const call = (args: string, options = "capture_output=True, text=True, check=True") =>
+        ctx("python", `import subprocess\nsubprocess.run(['gh', ${args}], ${options})`);
+    assert.equal(asks(call("'api', '--method', 'GET', '--paginate', '--', url")), false);
+    assert.equal(asks(call("'api', '--method', 'GET', '--paginate', '--slurp', '--', url")), false);
+    assert.equal(asks(ctx("python", `import subprocess, json
+repo = 'swaglive/swag-server'; pr = 20192
+for kind, url in [('inline', f'repos/{repo}/pulls/{pr}/comments?per_page=100'), ('review', f'repos/{repo}/pulls/{pr}/reviews?per_page=100')]:
+    result = subprocess.run(['gh', 'api', '--method', 'GET', '--paginate', '--', url], capture_output=True, text=True, check=True)
+    print(kind, json.loads(result.stdout))`)), false);
+    for (const args of [
+        "'api', '--method', 'GET', '--paginate', url",
+        "'api', '--paginate', '--', url",
+        "'api', '--method', 'POST', '--paginate', '--', url",
+        "'api', '--method', 'GET', '--paginate', '--', url, other",
+        "'api', '--method', 'GET', '--paginate', '--', url + suffix",
+        "'api', '--method', 'GET', '--paginate', flag, '--', url",
+    ]) assert.equal(asks(call(args)), true, args);
+    assert.equal(asks(call("'api', '--method', 'GET', '--paginate', '--', url", "shell=True")), true);
+    assert.equal(asks(call("'api', '--method', 'GET', '--paginate', '--', url", "executable='/tmp/not-gh'")), true);
+    assert.equal(asks(call("'api', 'repos/o/r'", "executable='/tmp/not-gh'")), true);
+});
+
 test("treats the adapter proxy and gh-named tools as GitHub MCP calls", () => {
     assert.equal(asks({ toolName: "mcp", input: { server: "github", tool: "create_issue" } }), true);
     assert.equal(asks({ toolName: "mcp", input: { server: "github", tool: "get_issue" } }), false);

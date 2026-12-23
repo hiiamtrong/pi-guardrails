@@ -37,6 +37,8 @@ export const BANNED: [string, string][] = [
   [String.raw`(?i)\bin several ways\b`, 'kể công cụ: "in several ways"'],
   [String.raw`(?is)\bI broke\b[^\n]{0,200}\bcaught\b`, 'kể công cụ: "I broke ... caught"'],
   [String.raw`(?i)\b(?:which|as) we agreed\b`, "nhắc lại thoả thuận cũ"],
+  // Added 23/12 after #20195: "I'd fix those two first." ranks them over findings the body never names.
+  [String.raw`(?i)\bfix (?:those|these|them|both)\b[^.\n]{0,30}\bfirst\b(?=\s*(?:[.!,;)]|$))`, 'xếp thứ tự mà không nói trước cái gì: nói lý do của verdict'],
   [String.raw`(?i)\bapprovals? (?:was|were) dismissed\b`, "nhắc việc approval của người khác: báo Han trên Slack, không để trong review"],
 ];
 

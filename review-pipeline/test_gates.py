@@ -1366,6 +1366,18 @@ class DraftVoice(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertTrue(self.hits(text))
 
+    def test_ranking_what_was_just_listed_is_banned(self):
+        for text in ("I'd fix those two first.", 'Please fix these first.', 'I would fix both of them first.'):
+            with self.subTest(text=text):
+                self.assertTrue(self.hits(text))
+        for text in (
+            'One thing to fix first: the two test files above, since CI does not run them.',
+            'Please fix them before the first run.',
+            "I'd fix these in the first commit.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.hits(text), [])
+
     def test_plain_findings_are_not_banned(self):
         for text in (
             'I removed is_primary from the facade call and every test stayed green.',

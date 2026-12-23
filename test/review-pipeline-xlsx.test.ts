@@ -119,6 +119,39 @@ test("a file that is not a zip, a missing part and a damaged part stop with a re
   assert.throws(() => readWorkbook(damaged), /sharedStrings\.xml: bad CRC/);
 });
 
+test("unsupported zip64, corrupt directory and unsupported compression stop with their reason", () => {
+  const zip64 = zip(BOOK);
+  zip64.writeUInt32LE(0xffffffff, zip64.length - 6);
+  assert.throws(() => readWorkbook(zip64), /zip64 archives are not supported/);
+
+  const corrupt = zip(BOOK);
+  const directory = corrupt.readUInt32LE(corrupt.length - 6);
+  corrupt.writeUInt32LE(0, directory);
+  assert.throws(() => readWorkbook(corrupt), /corrupt zip directory/);
+
+  assert.throws(() => readWorkbook(zip(BOOK, 12)), /xl\/sharedStrings\.xml: compression method 12 is not supported/);
+});
+
+test("a mismatched closing tag names the unexpected tag", () => {
+  assert.throws(() => parseXml("<a><b></a>"), /mismatched <\/a>/);
+});
+
+test("the last shared string index works and the next index is rejected", () => {
+  const withIndex = (index: number) => zip({ ...BOOK, "xl/worksheets/sheet1.xml": sheet(`<row r="1"><c r="A1" t="s"><v>${index}</v></c></row>`) });
+  assert.deepEqual(readWorkbook(withIndex(2)).get("Cases & steps"), [], "the last string is empty, so the row is omitted");
+  assert.throws(() => readWorkbook(withIndex(3)), /lacks shared string 3/);
+});
+
+test("zero and negative row numbers, shared string indexes and cell values", () => {
+  const withRows = (rows: string) => zip({ ...BOOK, "xl/worksheets/sheet1.xml": sheet(rows) });
+  const rows = '<row r="0"><c r="A0" t="s"><v>0</v></c><c r="B0"><v>0</v></c><c r="C0"><v>-7</v></c><c r="D0"><v/></c></row>';
+  const workbook = readWorkbook(withRows(rows));
+  assert.deepEqual(workbook.get("Cases & steps"), [[0, { A: "Login", B: "0", C: "-7", D: null }]]);
+  assert.match(toJson(workbook), /"D": null/);
+  assert.throws(() => readWorkbook(withRows('<row r="-1"><c r="A1"><v>1</v></c></row>')), /a row number is not a number: -1/);
+  assert.throws(() => readWorkbook(withRows('<row r="1"><c r="A1" t="s"><v>-1</v></c></row>')), /a shared string index is not a number: -1/);
+});
+
 test("broken XML is refused, not read in part", () => {
   for (const bad of ["<a><b></a>", "<a>", "<a/><b/>", "", "<a>&nbsp;</a>", "<a>fish & chips</a>", "<!DOCTYPE a><a/>", "<a b='<'/>"]) {
     assert.throws(() => parseXml(bad), Error, bad);

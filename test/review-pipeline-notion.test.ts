@@ -81,6 +81,25 @@ test("a page without a task id still writes the link, and a number property with
   assert.match(readFileSync(out, "utf8"), /^# No id\n\n- \*\*Notion page:\*\* https:\/\/www\.notion\.so\/abcd\n/);
 });
 
+test("empty page properties and title text fall back to the page id", async (t) => {
+  assert.equal(titleOf({}), "");
+  assert.deepEqual(taskId({ properties: {} }), [null, null]);
+  assert.equal(titleOf({ properties: { Name: { type: "title", title: [] } } }), "");
+  const out = api(t, { properties: { Name: { type: "title", title: rich("") } } });
+  BLOCKS["blocks/empty/children?page_size=100"] = { results: [], has_more: false };
+  await main(["empty", out], ENV);
+  assert.match(readFileSync(out, "utf8"), /^# empty\n\n- \*\*Notion page:\*\*/);
+  await assert.rejects(main(["", out], ENV), /usage:/);
+  await assert.rejects(main(["empty", ""], ENV), /usage:/);
+});
+
+test("zero and negative numeric task ids are preserved", () => {
+  for (const number of [0, -7]) {
+    assert.deepEqual(taskId({ properties: { "Task ID": { type: "number", number } } }), [null, number]);
+    assert.deepEqual(taskId({ properties: { Task: { type: "unique_id", unique_id: { prefix: "GENP", number } } } }), ["GENP", number]);
+  }
+});
+
 test("no token, a missing argument and a file that cannot be written each stop with a reason", async (t) => {
   const out = api(t);
   await assert.rejects(main(["P1", out], {}), /NOTION_TOKEN trống/);

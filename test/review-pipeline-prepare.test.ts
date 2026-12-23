@@ -42,7 +42,7 @@ esac`);
   script(join(tools, "gate_intake.sh"), 'echo "INTAKE: PASS WORK=${WORK:-none}"');
   script(join(tools, "comments_seen.sh"), "printf '11\\t01-01T00:00\\n'");
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, RV: rv, REPO: "o/r", REVIEWER: "me", HANDBOOK: join(root, "handbook"), WT_PREFIX: "x-pr-" };
-  for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "CHECKS", "WT", "BASE_BRANCH", "TRIGGERS", "REVIEW_ENV", "K3S_SSH", "PREPARE_TIMEOUT", "PREPARE_CHECK_TIMEOUT"]) delete env[key];
+  for (const key of ["GH_TOKEN", "GITHUB_TOKEN", "CHECKS", "WT", "BASE_BRANCH", "TRIGGERS", "REVIEW_ENV", "K3S_SSH", "PREPARE_TIMEOUT"]) delete env[key];
   const dir = join(rv, "reports", "reviews", "evidence", "7", "prepare");
   const run = (extra: NodeJS.ProcessEnv = {}, pr = "7") => spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", STEP, tools, "prepare", pr], { env: { ...env, ...extra }, encoding: "utf8", timeout: 60_000 });
   const manifest = () => JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"));

@@ -1,4 +1,4 @@
-// prepare <PR>: runs the repeatable collection and the project's configured checks, and writes evidence/<PR>/prepare/manifest.json
+// prepare <PR>: runs the repeatable collection, records the configured checks as blocked, and writes evidence/<PR>/prepare/manifest.json
 // with one raw log per operation. It collects only: no step is passed, no head is recorded, and the gates stay the verdict.
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";

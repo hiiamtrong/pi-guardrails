@@ -7,8 +7,7 @@ import { BATCH, must, pipe } from "./remote.ts";
 
 // Named one by one: whatever else is in ~/.pi/agent, credentials (auth.json, mcp-env.json) and run state among it, stays out of the image.
 const PI_FILES = ["settings.json", "AGENTS.md", "trust.json", "models.json", "auto-router.json", "claude-bridge.json", "claude-bridge-models.json", "github-write-confirm.json", "session-auto-name.json", "hermes-memory-config.json", "keybindings.json", "mcp-adapter.json", "mcp-cache.json", "mcp-npx-cache.json", "prompts", "skills", "agents", "extensions", "memory", "whoami", "pi-subagents", "pi-web-access"];
-// .env holds the GitHub tokens of both reviewers, and the agent that reads untrusted PRs runs on this image.
-const EXCLUDED = ["node_modules", ".git", ".worktrees", "__pycache__", ".*_cache", "bench", ".env*"];
+const EXCLUDED = ["node_modules", ".git", ".worktrees", "__pycache__", ".*_cache", "bench"];
 const DIR = "/root/rv-build/agent";
 
 export async function main([here, named]: string[]): Promise<number> {
@@ -32,7 +31,8 @@ export async function main([here, named]: string[]): Promise<number> {
     copyFileSync(`${here}/proxy.Dockerfile`, `${stage}/proxy/Dockerfile`);
     copyFileSync(`${here}/squid.conf`, `${stage}/proxy/squid.conf`);
     must("ssh", [...BATCH, node, `rm -rf ${DIR} && mkdir -p ${DIR}`]);
-    pipe(["tar", "--no-xattrs", "-C", stage, "-c", "."], ["ssh", ...BATCH, node, `tar -x -C ${DIR}`], packing);
+    // .env files hold tokens and the agent that reads untrusted PRs runs on this image: left out here, whatever copied them in.
+    pipe(["tar", "--no-xattrs", "-C", stage, "--exclude=.env*", "-c", "."], ["ssh", ...BATCH, node, `tar -x -C ${DIR}`], packing);
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

@@ -269,6 +269,8 @@ require("node:module").syncBuiltinESMExports();
         (source / 'pkg').mkdir()
         for name in ('.env', 'pkg/.env.local'):
             (source / name).write_text('GH_TOKEN=fixture')
+        (home / '.agents/skills/x').mkdir(parents=True)
+        (home / '.agents/skills/x/.env').write_text('GH_TOKEN=fixture')
         bin_dir = self.root / 'bin'
         bin_dir.mkdir()
         ssh = bin_dir / 'ssh'
@@ -494,6 +496,14 @@ exit 0
         self.assertEqual(states['o/r']['7']['state'], 'draft')
         self.assertEqual(states['o/r']['7']['event'], 'REQUEST_CHANGES')
 
+    def test_agent_state_reads_the_event_the_post_would_send(self):
+        states = self.agent_state({
+            '7.md': (2000, '> Planned event: `APPROVE`\n\n- Planned event: `COMMENT`\n'),
+            '8.md': (2000, '- Event: `REQUEST_CHANGES`\n'),
+        })
+        self.assertEqual(states['o/r']['7']['event'], 'COMMENT')
+        self.assertEqual(states['o/r']['8']['event'], 'REQUEST_CHANGES')
+
     def test_agent_state_carries_the_gates_and_the_summary_a_popup_shows(self):
         draft = {'7.md': (2000, '- Planned event: `APPROVE`\n## Tóm tắt cho người duyệt\n**Kết luận:** APPROVE: nhỏ\n\n| # | Điểm |\n')}
         status = {'7': ['00 intake PASS', '03 runs FAIL rc=1', '05 draft PASS']}
@@ -718,9 +728,7 @@ exit 0
 
     def test_post_reports_the_event_and_head_of_the_payload_it_would_send(self):
         env = self.post_fixture()
-        builder = self.root / 'review/reports/reviews/tools/build_payload.py'
-        builder.unlink()
-        builder.symlink_to(HERE.parent / 'build_payload.py')
+        self.use_the_real_builder()
         draft = self.root / 'review/reports/reviews/9901.md'
         draft.write_text(f'Reviewed head: `{HEAD}`\n\n> Event: `APPROVE`\n\n- Planned event: `COMMENT`\n')
         dry = self.post(env)
@@ -733,6 +741,32 @@ exit 0
         mismatch = self.post(env, '--yes')
         self.assertEqual(mismatch.returncode, 2, mismatch.stdout + mismatch.stderr)
         self.assertFalse((self.root / 'calls.txt').exists())
+
+    def use_the_real_builder(self):
+        builder = self.root / 'review/reports/reviews/tools/build_payload.py'
+        builder.unlink()
+        builder.symlink_to(HERE.parent / 'build_payload.py')
+
+    def test_post_yes_refuses_a_payload_the_dry_run_of_this_head_did_not_show(self):
+        env = self.post_fixture()
+        self.use_the_real_builder()
+
+        def write(body):
+            (self.root / 'review/reports/reviews/9901.md').write_text(
+                f'Reviewed head: `{HEAD}`\n\n- Planned event: `APPROVE`\n\n**Body (EN, sẽ post):**\n\n{body}\n\n**Vì sao (x):**\n')
+
+        write('shown')
+        self.assertEqual(self.post(env).returncode, 0)
+        pin = (self.root / 'post/9901.approved.sha256').read_text()
+        write('never shown')
+        refused = self.post(env, '--yes')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertFalse((self.root / 'calls.txt').exists())
+        self.assertEqual((self.root / 'post/9901.approved.sha256').read_text(), pin, 'a refused payload is not pinned')
+        # A dry-run of an earlier round does not hold back the next one: the plugboard button sends --yes alone.
+        (self.root / 'post/9901.preview').write_text(f'{OLD} 0')
+        sent = self.post(env, '--yes')
+        self.assertEqual(sent.returncode, 0, sent.stderr)
 
     def test_post_is_a_dry_run_until_yes_is_given_in_the_button_position(self):
         env = self.post_fixture()

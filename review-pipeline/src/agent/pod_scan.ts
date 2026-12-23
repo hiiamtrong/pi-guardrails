@@ -25,7 +25,8 @@ for (const [repo, root] of JSON.parse(process.argv.at(-1)!) as [string, string][
     }
     const status = join(reviews, "evidence", pr, "auto-status.txt");
     const gates = existsSync(status) ? rows(status).filter((row) => /^\d\d /.test(row)).map((row) => row.trim().split(/\s+/).slice(0, 3).join(" ")) : [];
-    const event = /Planned event: `([A-Z_]+)`/.exec(readFileSync(path, "utf8"))?.[1] ?? "";
+    // The same line build_payload.ts sends (PLANNED_EVENT), copied because this file reaches the pod as text.
+    const event = /^(?:- )?(?:Planned event|Event): `([A-Z_]+)`/m.exec(readFileSync(path, "utf8"))?.[1] ?? "";
     console.log(JSON.stringify({ repo, pr, kind: "draft", at: modified(path), event, gates, summary }));
   }
   for (const pr of listed(join(reviews, "evidence"))) {

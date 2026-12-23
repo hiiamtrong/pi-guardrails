@@ -209,10 +209,16 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
         const review = JSON.parse(readFileSync(payload, "utf8")) as { commit_id?: string; event?: string };
         if (review.commit_id !== head) throw new Stop(`payload ghi commit ${review.commit_id}, khác head đã kiểm ${head}: không post`, 2);
         const event = review.event ?? "";
-        writeFileSync(`${postDir}/${pr}.approved.sha256`, `${createHash("sha256").update(readFileSync(payload)).digest("hex")}  ${payload}\n`);
+        const hash = createHash("sha256").update(readFileSync(payload)).digest("hex");
+        // --yes sends what the last dry-run of this head showed. With none (the Plugboard button sends --yes alone) it posts.
+        const preview = `${postDir}/${pr}.preview`;
+        const seen = isFile(preview) ? readFileSync(preview, "utf8") : "";
+        if (args.includes("--yes") && seen.startsWith(`${head} `) && seen !== `${head} ${hash}`) throw new Stop("payload khác bản đã xem ở dry-run: chạy lại post không có --yes để xem rồi mới gửi", 2);
+        writeFileSync(`${postDir}/${pr}.approved.sha256`, `${hash}  ${payload}\n`);
         writeFileSync(`${postDir}/${pr}.seen`, must("python3.12", ["reports/reviews/tools/seen_from_table.py", draft], { cwd: dir, env: inside, stdio: ["ignore", "pipe", "inherit"] }).stdout);
         // --yes can sit in any position: the Plugboard button sends it right after the URL, a shell user after the PR number.
         if (!args.includes("--yes")) {
+          writeFileSync(preview, `${head} ${hash}`);
           console.log(`post: dry-run (thêm --yes để gửi), payload ${statSync(payload).size} bytes, event ${event}, head ${head}`);
           return 0;
         }

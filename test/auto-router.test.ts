@@ -542,6 +542,20 @@ test("a resumed turn reports the quota reason for its model switch", async () =>
   });
 });
 
+test("an ended subscription resumes the run on another plan and benches the provider for 6 hours", async () => {
+  const error = `403: {"type":"permission_error","message":"The OpenCode Go subscription for this API key's\nworkspace has ended. An owner or admin can get it back at https://opencode.ai/console"}`;
+  assert.deepEqual(benchFor(error), { model: 6 * 60 * 60_000, plan: 6 * 60 * 60_000 });
+  const { ctx } = makeCtx();
+  const state = { tier: "standard", model: "opencode-go/kimi-k3.1-pro" };
+  (handlers.turn_start as () => void)();
+  await turnError("opencode-go", "kimi-k3.1-pro", error);
+  const settle = handlers.agent_before_settle as (event: unknown) => { continue: boolean } | undefined;
+  assert.equal(settle({ outcome: "error" })?.continue, true);
+  const r = await def.route(req({ reason: "continuation", state }), ctx);
+  assert.equal(r.model.provider, "claude-bridge");
+  now += 6 * 60 * 60_000;
+});
+
 test("a dropped connection keeps the model once, then moves the run to another provider", async () => {
   models["net-a/primary"] = { provider: "net-a", id: "primary", input: ["text"] };
   models["net-b/backup"] = { provider: "net-b", id: "backup", input: ["text"] };

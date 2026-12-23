@@ -121,7 +121,10 @@ const PLAN_EXHAUSTED =
   /usage.?limit|weekly limit|seven_day(?![a-z_])|insufficient_quota|out of budget|billing|available balance|quota exceeded|"code"\s*:\s*"?1308(?![0-9])/i;
 // Plan or region refusals do not clear on their own, so the model stays out for hours.
 const REFUSED_ERROR = /not supported when using|hosted outside|model_not_found/i;
+// An ended subscription refuses every model of the plan, and only its owner can bring it back.
+const PLAN_ENDED = /subscription\b[\s\S]{0,80}?\bhas ended/i;
 function switchReason(error: string): string {
+  if (PLAN_ENDED.test(error)) return "subscription ended";
   if (QUOTA_ERROR.test(error) || PLAN_EXHAUSTED.test(error)) return "rate limit or quota";
   if (OVERLOAD_ERROR.test(error)) return "overload";
   if (TRANSPORT_ERROR.test(error)) return "connection errors";
@@ -240,6 +243,7 @@ async function saveBench(path: string, updates: [string, number][]): Promise<voi
 // `model` is how long that one model stays out; `plan` is how long the whole provider does, because the other models of
 // a spent plan fail the same way.
 export function benchFor(error: string, window: PlanWindow = "5h", now = Date.now()): { model: number; plan: number } {
+  if (PLAN_ENDED.test(error)) return { model: REFUSED_BENCH_MS, plan: REFUSED_BENCH_MS };
   const model = REFUSED_ERROR.test(error)
     ? REFUSED_BENCH_MS
     : QUOTA_ERROR.test(error)
@@ -632,7 +636,7 @@ export default function (pi: ExtensionAPI) {
             ? retried.scope
             : scope;
           const errorMessage = request.failed.message.errorMessage ?? "";
-          const planWide = PLAN_EXHAUSTED.test(errorMessage);
+          const planWide = PLAN_EXHAUSTED.test(errorMessage) || PLAN_ENDED.test(errorMessage);
           const failedPlan = quotaPlan(model.provider);
           const otherUsable = TIERS.some((name) =>
             (tiers[name] ?? []).some((ref) =>

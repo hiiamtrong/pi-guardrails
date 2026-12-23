@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -286,7 +286,9 @@ function fingerprint(dir: string, at = ""): string[] {
   }).sort();
 }
 
-function alivePid(path: string): boolean {
+// Whether the process recorded in a file is still the live holder of the review. A pid alone cannot prove it: the OS
+// reuses pids, so a dead review's pid can belong to an unrelated long-running process.
+function holderAlive(path: string): boolean {
   let pid: number;
   try {
     pid = Number(readFileSync(path, "utf8"));
@@ -298,9 +300,24 @@ function alivePid(path: string): boolean {
     process.kill(pid, 0);
   } catch (error) {
     // EPERM means the process exists under another user, which still counts as alive.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
   }
-  return true;
+  return !pidRecycled(path, pid);
+}
+
+// True when the pid's process began after the file was written, so the pid no longer belongs to its writer. When ps
+// cannot tell us the start time we trust the pid check, so a live review is never freed by guesswork.
+function pidRecycled(path: string, pid: number): boolean {
+  const out = spawnSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8" });
+  const parts = (out.stdout ?? "").trim().split(/\s+/);
+  const months: Record<string, number> = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+  if (parts.length < 5) return false;
+  const month: number | undefined = months[parts[1]!];
+  if (month === undefined) return false;
+  const [hh, mm, ss] = parts[3]!.split(":").map(Number);
+  const started = new Date(Number(parts[4]), month, Number(parts[2]), hh ?? 0, mm ?? 0, ss ?? 0).getTime();
+  if (Number.isNaN(started)) return false;
+  return started > mtimeOr0(path) + 2000;
 }
 
 function mtimeOr0(path: string): number {
@@ -317,7 +334,7 @@ function inUse(root: string, pr: string): boolean {
   const claim = join(gates, "claim");
   const events = join(gates, "events.jsonl");
   if (lastState(events) === "end" && mtimeOr0(claim) <= mtimeOr0(events)) return false;
-  return alivePid(claim) || alivePid(join(gates, "owner")) || activeFor(root, pr) !== undefined;
+  return holderAlive(claim) || holderAlive(join(gates, "owner")) || activeFor(root, pr) !== undefined;
 }
 
 function otherReviews(root: string, pr: string | undefined): string[] {

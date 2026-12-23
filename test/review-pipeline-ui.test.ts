@@ -47,6 +47,25 @@ test("a step waiting for the human says who and what to do", () => {
   assert.match(bannerOf(steps, meta, 3)[1], /OK post/);
 });
 
+test("a step reopened and left open is not shown running once a later step moves on", () => {
+  const { steps } = model([
+    { ts: 1, step: "03", state: "done", msg: "", verdict: "pass", items: [] },
+    { ts: 2, step: "03", state: "start", msg: "chạy lại" },
+    { ts: 3, step: "07", state: "start", msg: "" },
+  ]);
+  assert.equal(steps["03"]!.state, "wait", "the abandoned step is no longer running");
+  assert.equal(steps["07"]!.state, "running");
+});
+
+test("a step left open when the review ends is not shown running", () => {
+  const { steps, meta } = model([
+    { ts: 1, step: "03", state: "start", msg: "" },
+    { ts: 2, step: "-", state: "end", msg: "xong" },
+  ]);
+  assert.equal(meta.end, 2);
+  assert.equal(steps["03"]!.state, "wait", "the review ended, so no step is running");
+});
+
 test("three identical failures collapse into one row, two stay separate", () => {
   const fail = (msg: string): Item => ({ st: "FAIL", name: "", msg, detail: [] });
   const three = group([fail("'a.py': x"), fail("'b.py': x"), fail("'c.py': x")]);

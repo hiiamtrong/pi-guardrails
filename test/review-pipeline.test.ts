@@ -282,6 +282,17 @@ test("assembleTools ignores the claim of a dead process, and waits for no one el
   assert.match(assembleTools(f.root, [], { REPO: "o/r" }, "2") ?? "", /đang dựng reports\/reviews\/tools/);
 });
 
+test("assembleTools ignores the claim of a process whose pid was recycled", () => {
+  const f = repo();
+  const reviews = join(f.root, "reports", "reviews");
+  assert.equal(assembleTools(f.root, [], { REPO: "o/r" }, "1"), undefined);
+  // The claim's pid is alive, but the file's mtime (2020) is older than the process's start time, so the pid was
+  // reused by a process that began after the file was written. A recycled pid must not hold the tools folder.
+  const claim = join(reviews, "evidence", "1", "gates", "claim");
+  utimesSync(claim, new Date("2020-01-01T00:00:00Z"), new Date("2020-01-01T00:00:00Z"));
+  assert.equal(assembleTools(f.root, [], { REPO: "o/changed" }, "2"), undefined, "a recycled pid does not hold the folder");
+});
+
 test("assembleTools writes the environment next to the tools, quoted for sh, and a script run by hand loads it", () => {
   const f = repo();
   const real = join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline");

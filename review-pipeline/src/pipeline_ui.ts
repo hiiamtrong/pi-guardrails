@@ -137,6 +137,11 @@ export function model(events: Event[]) {
       else if (kind === "done") Object.assign(s, { state: ev.verdict ?? "fail", end: ev.ts, items: ev.items ?? [] });
     }
   }
+  // The pipeline runs one step at a time. A step the agent reopened and left open is abandoned once a later step moves
+  // on or the review ends; leaving it "running" would show two steps in progress, or a finished review as busy.
+  for (const num of STEPS.map(([n]) => n).filter((n) => steps[n]!.state === "running")) {
+    if (meta.end || STEPS.some(([m]) => m > num && steps[m]!.state !== "wait")) steps[num]!.state = "wait";
+  }
   return { steps, meta };
 }
 

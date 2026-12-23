@@ -3,7 +3,7 @@ import { spawn, spawnSync, type SpawnOptions, type SpawnSyncOptions } from "node
 import { createHash, randomInt } from "node:crypto";
 import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate as nextCheck, setTimeout as delay } from "node:timers/promises";
 import { byBytes, mainAsync, quote, record, statusOf, Stop } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
 
@@ -104,8 +104,9 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     const query = (args: string[]) => ssh(kubectl(args), { stdio: ["ignore", "pipe", "ignore"] }).out;
     // A child this process can stop, on a signal or when it runs past its limit.
     const supervised = async (name: string, args: string[], options: SpawnOptions, limit?: number) => {
-      // spawnSync holds back signal handlers: give a pending one its turn before anything new starts.
-      await delay(0);
+      // spawnSync holds back signal handlers, which run in the poll phase: two check-phase turns always have a poll between them.
+      await nextCheck();
+      await nextCheck();
       return new Promise<{ status: number; killed: boolean }>((done) => {
         const child = spawn(name, args, options);
         // A detached child leads its own process group, so the whole pipeline under it can be stopped.

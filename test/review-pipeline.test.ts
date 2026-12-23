@@ -1742,6 +1742,10 @@ const PENDING = "Pending False W:ContainerCreating T:";
 const SPAWN_SPY = `const cp = require("node:child_process");
 const real = cp.spawn;
 cp.spawn = (...args) => { require("node:fs").appendFileSync(process.env.SPAWN_LOG, JSON.stringify(args.slice(0, 2)) + "\\n"); return real(...args); };
+// A slow machine: a 0 ms timer has expired before the loop reaches the poll phase that delivers the signal.
+const timers = require("node:timers/promises");
+const wait = timers.setTimeout;
+timers.setTimeout = (ms, ...rest) => { const due = wait(ms, ...rest); if (!ms) for (const end = Date.now() + 5; Date.now() < end; ); return due; };
 require("node:module").syncBuiltinESMExports();
 `;
 

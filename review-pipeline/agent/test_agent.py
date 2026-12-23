@@ -201,6 +201,41 @@ done
         self.assertEqual(login.stat().st_mode & 0o777, 0o600)
         self.assertFalse((home / '.claude/.claude.json').exists())
 
+    def test_an_empty_claude_login_is_restricted_and_a_symlink_is_refused(self):
+        env, home, _ = self.pod(MODEL='claude-bridge/x', CLAUDE_CREDENTIALS_B64='eyJhIjogMX0=', OPENCODE_API_KEY='')
+        claude = home / '.claude'
+        claude.mkdir()
+        login = claude / '.credentials.json'
+        login.touch(mode=0o666)
+        login.chmod(0o666)
+        probe = self.root / 'credential-mode'
+        preload = self.root / 'observe-credential.cjs'
+        preload.write_text('''const fs = require("node:fs");
+const write = fs.writeFileSync;
+fs.writeFileSync = function(file, data, ...args) {
+  if (data === '{"a": 1}') {
+    const stat = typeof file === "number" ? fs.fstatSync(file) : fs.statSync(file);
+    write(process.env.CREDENTIAL_MODE_PROBE, (stat.mode & 0o777).toString(8));
+  }
+  return write.call(this, file, data, ...args);
+};
+require("node:module").syncBuiltinESMExports();
+''')
+        env.update(NODE_OPTIONS=f'--require={preload}', CREDENTIAL_MODE_PROBE=str(probe))
+        result = self.review(env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(probe.read_text(), '600', 'the file must already be private when credentials are written')
+        self.assertEqual(login.read_text(), '{"a": 1}')
+        self.assertEqual(login.stat().st_mode & 0o777, 0o600)
+
+        login.unlink()
+        target = home / 'target'
+        target.touch()
+        login.symlink_to(target)
+        result = self.review(env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(target.read_text(), '')
+
     def test_a_review_run_stops_before_pi_when_it_cannot_review(self):
         for label, extra, args, code, text in (
             ('PR not a number', {}, ('p', '1x'), 2, "PR phải là số, nhận được '1x'"),
@@ -523,6 +558,55 @@ exit 0
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((local / 'reports/reviews/10.md').read_text(), 'my edit')
         self.assertFalse((local / 'reports/reviews/10-r2.md').exists())
+
+    def test_fetch_of_a_pr_the_cluster_has_nothing_for_says_so_and_copies_nothing(self):
+        home = self.fixture()
+        local = self.root / 'review'
+        (self.root / 'remote-review/reports/reviews').mkdir(parents=True)
+        env = {**self.fake_ssh(pod_home=self.root / 'pod-home', pod_dir=self.root / 'remote-review', local_dir=local), 'HOME': str(home)}
+        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10'], env=env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('cluster không có', result.stderr)
+        self.assertFalse((local / 'reports').exists())
+
+    def test_fetch_refuses_staged_and_destination_symlinks_even_with_force(self):
+        home = self.fixture()
+        local = self.root / 'review'
+        remote = self.root / 'remote-review/reports/reviews'
+        evidence = remote / 'evidence/10'
+        evidence.mkdir(parents=True)
+        local_evidence = local / 'reports/reviews/evidence/10'
+        local_evidence.mkdir(parents=True)
+        existing = local_evidence / 'run.txt'
+        existing.write_text('local work')
+        (evidence / 'run.txt').symlink_to('elsewhere')
+        env = {**self.fake_ssh(pod_home=self.root / 'pod-home', pod_dir=remote.parent.parent, local_dir=local), 'HOME': str(home)}
+        for flags in ([], ['--force']):
+            result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10', *flags], env=env)
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(existing.read_text(), 'local work')
+            self.assertFalse(existing.is_symlink())
+
+        (evidence / 'run.txt').unlink()
+        (evidence / 'run.txt').write_text('remote')
+        existing.unlink()
+        target = self.root / 'outside'
+        target.write_text('outside')
+        existing.symlink_to(target)
+        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10', '--force'], env=env)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(target.read_text(), 'outside')
+        self.assertTrue(existing.is_symlink())
+
+        existing.unlink()
+        local_evidence.rmdir()
+        outside_dir = self.root / 'outside-dir'
+        outside_dir.mkdir()
+        (outside_dir / 'run.txt').write_text('untouched')
+        local_evidence.symlink_to(outside_dir, target_is_directory=True)
+        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10', '--force'], env=env)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((outside_dir / 'run.txt').read_text(), 'untouched')
 
     def test_fetch_from_a_project_with_no_pipeline_json_still_makes_the_worktree(self):
         home = self.fixture()

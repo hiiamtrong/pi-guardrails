@@ -1,6 +1,6 @@
 // run_review.ts <project> <PR>   What it does: agent/run_review.sh.
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants as fsConstants, existsSync, fchmodSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { mainAsync, statusOf, Stop } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
@@ -71,8 +71,14 @@ export async function main([name, pr]: string[]): Promise<number> {
       throw new Stop("ABORT: CLAUDE_CREDENTIALS_B64 không giải mã ra JSON", 3);
     }
     mkdirSync(claude, { recursive: true });
-    writeFileSync(login, decoded);
-    chmodSync(login, 0o600);
+    const fd = openSync(login, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600);
+    try {
+      fchmodSync(fd, 0o600);
+      ftruncateSync(fd, 0);
+      writeFileSync(fd, decoded);
+    } finally {
+      closeSync(fd);
+    }
     console.error(`auth: đã ghi login của claude vào ${login}`);
   }
   // An account file left by an older image makes the CLI refuse the login, so a broken one goes.

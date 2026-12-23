@@ -1,7 +1,7 @@
 // rvctl.ts <agent-dir> <verb> ...   The verbs are listed in agent/rvctl.sh.
 import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename } from "node:path";
 import { byBytes, lines, mainAsync, quote, statusOf, Stop } from "../gates/shell.ts";
@@ -271,8 +271,23 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
         const stream = must("ssh", files(["sh", "-c", `cd '${dir}' && { find reports/reviews -maxdepth 1 -type f \\( -name '${pr}.md' -o -name '${pr}-r*.md' \\); [ ! -d reports/reviews/evidence/${pr} ] || echo reports/reviews/evidence/${pr}; } | tar -c -T -`]), { stdio: ["ignore", "pipe", "inherit"] }).stdout;
         must("tar", ["-x", "-C", stage], { input: stream });
         if (!existsSync(`${stage}/reports`)) throw new Stop(`fetch: cluster không có bản nháp hay evidence của #${pr}`, 2);
-        // A second fetch of the same run must not overwrite a draft you edited, unless you say --force.
-        const conflicts = lines(output("find", ["reports", "-type", "f"], { cwd: stage })).filter((file) => existsSync(`${dir}/${file}`));
+        // Reject links on either side, including destination directories, before copying any evidence.
+        const conflicts: string[] = [];
+        const inspect = (relative: string) => {
+          const source = lstatSync(`${stage}/${relative}`);
+          const destination = lstatSync(`${dir}/${relative}`, { throwIfNoEntry: false });
+          if ((!source.isDirectory() && !source.isFile()) || destination?.isSymbolicLink()) {
+            throw new Stop(`fetch: không chấp nhận link hoặc file đặc biệt: ${relative}`, 2);
+          }
+          if (source.isDirectory()) {
+            if (destination && !destination.isDirectory()) throw new Stop(`fetch: không phải thư mục: ${relative}`, 2);
+            for (const name of readdirSync(`${stage}/${relative}`)) inspect(`${relative}/${name}`);
+          } else if (destination) {
+            if (!destination.isFile()) throw new Stop(`fetch: không phải file thường: ${relative}`, 2);
+            conflicts.push(relative);
+          }
+        };
+        inspect("reports");
         if (conflicts.length && args[2] !== "--force") throw new Stop(`fetch: đã có ${conflicts.length} file trên máy này (ví dụ ${conflicts[0]}); thêm --force để ghi đè`, 2);
         must("cp", ["-R", `${stage}/reports/.`, `${dir}/reports/`]);
       } finally {

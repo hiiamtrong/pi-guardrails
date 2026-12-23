@@ -1527,6 +1527,10 @@ class SummaryGate(unittest.TestCase):
             out = self.run_cli(rules, 'Planned event: `APPROVE`\n\n' + self.BODY + '\n')
             self.assertIn('FAIL   summary ', out)
 
+    def test_main_reads_the_event_from_its_own_line_not_from_a_quote(self):
+        out = self.run_cli('', '> Event: `APPROVE`\n\n- Planned event: `COMMENT`\n\n' + self.BODY + '\n')
+        self.assertIn('Planned event = COMMENT', out)
+
     def test_main_skips_the_summary_gate_for_a_project_that_does_not(self):
         with tempfile.TemporaryDirectory() as rules:
             pathlib.Path(rules, 'draft_template.md').write_text('## PR này làm gì\n')

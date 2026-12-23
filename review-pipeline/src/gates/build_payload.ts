@@ -6,6 +6,8 @@ import { head, readText, repr } from "./python.ts";
 import { isMain } from "../is_main.ts";
 
 const COMMENT = /^### \d+\. `([^`]+)` L(\d+)(?:-L(\d+))? \((RIGHT|LEFT)\)\s*\n\n\*\*Comment \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao/gms;
+// Anchored to a line of its own: a quoted "> Event: `APPROVE`" must not become the event that is sent.
+export const PLANNED_EVENT = /^(?:- )?(?:Planned event|Event): `(\w+)`/m;
 const BODY = /\*\*Body \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao/s;
 const REPLY = /Reply to [^`\n]*comment `(\d+)`.*?\*\*Reply \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao/gs;
 
@@ -25,7 +27,7 @@ export function cli([reviews, number]: string[]): number {
   }
 
   const sha = draft.match(/Reviewed head: `([0-9a-f]{40})`/)?.[1];
-  const event = draft.match(/(?:Planned event|Event): `(\w+)`/)?.[1];
+  const event = draft.match(PLANNED_EVENT)?.[1];
   if (!sha || !event) {
     console.error("draft must include Reviewed head and Planned event");
     return 1;

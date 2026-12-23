@@ -5,6 +5,7 @@ import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { splitLines } from "../scan/git.ts";
+import { PLANNED_EVENT } from "./build_payload.ts";
 import { loadTriggers, pyRegex } from "../scan/triggers_config.ts";
 import * as consumerImpact from "./consumer_impact.ts";
 import { localPaths } from "./local_paths.ts";
@@ -458,7 +459,7 @@ export function cli(argv: string[]): number {
   const root = values["evid-root"] || `${rv}/reports/reviews`;
   const text = readText(a.draft);
   const override = has(String.raw`(?m)^- \*\*Theo ghi đè:\*\*[ \t]*[^\s<].*\b\d{1,2}[:h]\d{2}\b`, text);
-  const event = text.match(re("(?:Planned event|Event): `(\\w+)`"))?.[1] ?? null;
+  const event = text.match(PLANNED_EVENT)?.[1] ?? null;
   const exit = () => (results.includes("FAIL") ? 1 : 0);
   if (values.step === "04") {
     runOutside(a, text, "", event, override, root, false);

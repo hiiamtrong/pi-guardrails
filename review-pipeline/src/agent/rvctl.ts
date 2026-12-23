@@ -205,9 +205,12 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
         const payload = `${postDir}/${pr}.review.json`;
         const built = spawnSync("python3", ["reports/reviews/tools/build_payload.py", pr], { cwd: dir, env: inside, stdio: ["ignore", "ignore", "inherit"] });
         if (built.status !== 0) throw new Stop("", 2);
+        // What is shown and checked comes from the file that gets sent, not from a second reading of the draft.
+        const review = JSON.parse(readFileSync(payload, "utf8")) as { commit_id?: string; event?: string };
+        if (review.commit_id !== head) throw new Stop(`payload ghi commit ${review.commit_id}, khác head đã kiểm ${head}: không post`, 2);
+        const event = review.event ?? "";
         writeFileSync(`${postDir}/${pr}.approved.sha256`, `${createHash("sha256").update(readFileSync(payload)).digest("hex")}  ${payload}\n`);
         writeFileSync(`${postDir}/${pr}.seen`, must("python3.12", ["reports/reviews/tools/seen_from_table.py", draft], { cwd: dir, env: inside, stdio: ["ignore", "pipe", "inherit"] }).stdout);
-        const event = /^.*Planned event: `([A-Z_]*)`/m.exec(text)?.[1] ?? "";
         // --yes can sit in any position: the Plugboard button sends it right after the URL, a shell user after the PR number.
         if (!args.includes("--yes")) {
           console.log(`post: dry-run (thêm --yes để gửi), payload ${statSync(payload).size} bytes, event ${event}, head ${head}`);

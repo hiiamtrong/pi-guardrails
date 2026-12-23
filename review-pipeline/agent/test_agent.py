@@ -56,7 +56,7 @@ sys.exit(out.returncode)
 BUILD_PAYLOAD = '''import os, pathlib, sys
 out = pathlib.Path(os.environ['POST_DIR'])
 out.mkdir(parents=True, exist_ok=True)
-(out / f'{sys.argv[1]}.review.json').write_text('{"event": "APPROVE"}')
+(out / f'{sys.argv[1]}.review.json').write_text('{"commit_id": "' + 'a' * 40 + '", "event": "APPROVE"}')
 '''
 
 # Runs one call into src/agent/checkout.ts.
@@ -715,6 +715,24 @@ exit 0
         script = src / 'agent/rvctl.ts'
         script.write_text((HERE.parent / 'src/agent/rvctl.ts').read_text().replace('/tmp/rv/post', str(self.root / 'shared-post')))
         return run(['node', '--experimental-strip-types', '--no-warnings', str(script), str(HERE), 'post', POST_URL, *args], env=env)
+
+    def test_post_reports_the_event_and_head_of_the_payload_it_would_send(self):
+        env = self.post_fixture()
+        builder = self.root / 'review/reports/reviews/tools/build_payload.py'
+        builder.unlink()
+        builder.symlink_to(HERE.parent / 'build_payload.py')
+        draft = self.root / 'review/reports/reviews/9901.md'
+        draft.write_text(f'Reviewed head: `{HEAD}`\n\n> Event: `APPROVE`\n\n- Planned event: `COMMENT`\n')
+        dry = self.post(env)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        sent = json.loads((self.root / 'post/9901.review.json').read_text())
+        self.assertEqual(sent['event'], 'COMMENT')
+        self.assertIn('event COMMENT,', dry.stdout)
+
+        draft.write_text(f'Reviewed head: `{"b" * 40}` then Reviewed head: `{HEAD}`\nPlanned event: `APPROVE`\n')
+        mismatch = self.post(env, '--yes')
+        self.assertEqual(mismatch.returncode, 2, mismatch.stdout + mismatch.stderr)
+        self.assertFalse((self.root / 'calls.txt').exists())
 
     def test_post_is_a_dry_run_until_yes_is_given_in_the_button_position(self):
         env = self.post_fixture()

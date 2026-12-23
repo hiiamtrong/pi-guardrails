@@ -1,5 +1,8 @@
-// build_agent_image.ts <agent-dir> [pi-guardrails dir]   What it does: agent/build_agent_image.sh.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+// build_agent_image.ts <agent-dir> [pi-guardrails dir], run as `rv build_agent_image`. Builds rv-agent:dev on the k3s node and imports
+// it into k3s (no registry there). Unlike `rv build_image` this ships the working tree, uncommitted changes included, so the image is
+// what you tested. The Pi files come from ~/.pi/agent and ~/.agents; credentials (auth.json, mcp-env.json) and run state (sessions,
+// logs, backups) stay out. Needs K3S_SSH (user@host of the k3s node).
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mainAsync, Stop } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
@@ -25,7 +28,7 @@ export async function main([here, named]: string[]): Promise<number> {
     // cp, not fs.cpSync: a symlink among these files must arrive as the link it is.
     for (const name of PI_FILES) if (existsSync(`${agent}/${name}`)) must("cp", ["-R", `${agent}/${name}`, `${stage}/pi-home/.pi/agent/`]);
     must("cp", ["-R", `${env.HOME}/.agents`, `${stage}/pi-home/.agents`]);
-    for (const name of [...readdirSync(here).filter((entry) => entry.endsWith(".sh")), "AGENTS.md", "job.yaml", "auto-router.json"]) copyFileSync(`${here}/${name}`, `${stage}/agent/${name}`);
+    for (const name of ["AGENTS.md", "job.yaml", "auto-router.json"]) copyFileSync(`${here}/${name}`, `${stage}/agent/${name}`);
     copyFileSync(`${here}/Dockerfile`, `${stage}/Dockerfile`);
     // The egress proxy is small and changes with the allowlist, so it is built in the same round trip.
     copyFileSync(`${here}/proxy.Dockerfile`, `${stage}/proxy/Dockerfile`);

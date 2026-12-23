@@ -1,4 +1,4 @@
-// Sinh danh sách id cho guard từ bảng "## Comment đã có" của bản nháp, thay cho `comments_seen.sh --ids` (lệnh đó
+// Sinh danh sách id cho guard từ bảng "## Comment đã có" của bản nháp, thay cho `rv comments_seen --ids` (lệnh đó
 // ghi mọi id đang có, kể cả cái chưa ai đọc, nên guard xanh ngay). Đồng thời kiểm từng dòng đã xếp loại thật.
 // In "kind:id" đã sort ra stdout, lỗi ra stderr. Exit 1 nếu thiếu bảng, bảng ghi "điền sau", hoặc có dòng xếp loại không hợp lệ.
 import { readText, repr } from "./python.ts";

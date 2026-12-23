@@ -1,6 +1,6 @@
 # One openim test run. PRIVILEGED: the dind container is root-equivalent on the node, and the PR's code can talk to it, so this profile
 # trusts the PR's author as much as running their code on the node would. The network policy keeps the pod off the cluster and the tailnet.
-# The words between double underscores are filled in by rv_k3s.sh.
+# The words between double underscores are filled in by `rv k3s`.
 apiVersion: v1
 kind: Pod
 metadata:

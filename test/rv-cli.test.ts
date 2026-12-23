@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -110,4 +110,65 @@ test("run by hand, rv takes the repo from the .pipeline-env beside it, and --rep
   assert.equal(rv(home, ["record", "--message", "ABORT: x"], {}, join(tools, "rv")).status, 0);
   assert.equal(rows(home, "--repo", "swag-server").length, 1);
   assert.equal(rows(home, "--repo", "swaglive/swag-server").length, 1);
+});
+
+// An unresolved tools folder holding only the dispatcher, as /review-pr builds it.
+function toolsWith(files: Record<string, string>) {
+  const tools = tmp("rv-dispatch-");
+  symlinkSync(RV, join(tools, "rv"));
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(tools, name), text);
+  return tools;
+}
+
+test("rv rejects an unknown command, a path included, with exit 2 and the list of commands", () => {
+  for (const name of ["nope", "../gates/check_head", ""]) {
+    const out = rv(tmp("rv-cli-"), [name]);
+    assert.equal(out.status, 2, name);
+    assert.match(out.stderr, /usage: rv <command>/, name);
+  }
+});
+
+test("a project's own <command>.sh or .py in the tools folder runs instead, keeping arguments, stdin, cwd and exit code", () => {
+  const tools = toolsWith({
+    "check_head.sh": 'echo "own sh $* $(cat) $(pwd -P)"; exit 7\n',
+    "xlsx_rows.py": "import sys\nprint('own py', *sys.argv[1:])\nsys.exit(9)\n",
+  });
+  const cwd = realpathSync(tmp("rv-cwd-"));
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME };
+  const sh = spawnSync(join(tools, "rv"), ["check_head", "1", "a b"], { cwd, env, input: "piped", encoding: "utf8" });
+  assert.deepEqual([sh.status, sh.stdout], [7, `own sh 1 a b piped ${cwd}\n`]);
+  const py = spawnSync(join(tools, "rv"), ["xlsx_rows", "2"], { env, encoding: "utf8" });
+  assert.deepEqual([py.status, py.stdout], [9, "own py 2\n"]);
+});
+
+test("run by hand, a gate loads the .pipeline-env beside rv", () => {
+  const tools = toolsWith({ gh: "#!/bin/sh\nexit 1\n" });
+  chmodSync(join(tools, "gh"), 0o755);
+  const env = { PATH: `${tools}:${process.env.PATH}`, HOME: tmp("rv-home-") };
+  const run = () => spawnSync(join(tools, "rv"), ["gate_intake", "1"], { env, encoding: "utf8" });
+  assert.match(run().stderr, /set RV/);
+  writeFileSync(join(tools, ".pipeline-env"), `export RV='${tools}' HANDBOOK='${join(tools, "rv")}' REPO='o/r' REVIEWER='me'\n`);
+  assert.doesNotMatch(run().stderr, /set (RV|REPO|REVIEWER|HANDBOOK)/);
+});
+
+test("without node on PATH, rv takes the newest nvm node by version, not by text", () => {
+  const home = tmp("rv-cli-");
+  const user = tmp("rv-user-");
+  for (const version of ["v9.0.0", "v10.0.0"]) mkdirSync(join(user, ".nvm", "versions", "node", version, "bin"), { recursive: true });
+  writeFileSync(join(user, ".nvm/versions/node/v9.0.0/bin/node"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  symlinkSync(process.execPath, join(user, ".nvm/versions/node/v10.0.0/bin/node"));
+  const out = rv(home, ["record", "--message", "ABORT: no node"], { PATH: "/usr/bin:/bin", HOME: user });
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(rows(home)[0].code, "GATE_ABORT");
+});
+
+test("through a linked tools folder, rv hands on the path as given and imports the code from where rv really is", () => {
+  const real = tmp("rv-real-");
+  symlinkSync(RV, join(real, "rv"));
+  const reviews = join(tmp("rv-project-"), "reports", "reviews");
+  mkdirSync(reviews, { recursive: true });
+  symlinkSync(real, join(reviews, "tools"));
+  const out = spawnSync(join(reviews, "tools", "rv"), ["build_payload", "5"], { env: { PATH: process.env.PATH, HOME: process.env.HOME, POST_DIR: tmp("rv-post-") }, encoding: "utf8" });
+  assert.equal(out.status, 1, out.stderr);
+  assert.ok(out.stderr.includes(join(reviews, "5.md")), out.stderr);
 });

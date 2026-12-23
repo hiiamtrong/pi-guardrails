@@ -105,12 +105,13 @@ done
         self.assertEqual(git(self.root / 'checkout', 'remote', 'get-url', 'origin').stdout.strip(), str(self.origin))
 
     def pod(self, **extra):
-        """A pod for run_review.sh: fake pi, gh, curl, timeout and flock. Only git is real, reading the fixture origin."""
+        """A pod for rv run_review: fake pi, gh, curl, timeout and flock. Only git is real, reading the fixture origin."""
         home, checkout, bin_dir = self.root / 'pod-home', self.root / 'pod-co', self.root / 'pod-bin'
         rules = home / '.pi/agent/review-pipeline/projects' / str(checkout).replace('/', '-')
         (rules / 'steps').mkdir(parents=True)
         (rules / 'pipeline.json').write_text('{"baseBranch": "develop"}')
         (checkout / 'reports/reviews/tools').mkdir(parents=True)
+        (checkout / 'reports/reviews/tools/rv').symlink_to(HERE.parent / 'rv')
         status = checkout / 'reports/reviews/tools/pipeline_status.sh'
         status.write_text('#!/bin/sh\necho "00 intake FAIL for $1"\necho "to stderr" >&2\nexit 1\n')
         status.chmod(0o755)
@@ -144,7 +145,7 @@ done
         return env, home, checkout
 
     def review(self, env, *args):
-        return run(['bash', str(HERE / 'run_review.sh'), *(args or ('p', '10'))], env=env, stdin=subprocess.DEVNULL, timeout=60)
+        return run([str(HERE.parent / 'rv'), 'run_review', *(args or ('p', '10'))], env=env, stdin=subprocess.DEVNULL, timeout=60)
 
     def test_a_review_run_records_the_gates_and_ends_with_the_exit_code_of_pi(self):
         env, home, checkout = self.pod(PI_RC='7', SCOPES='repo, gist')
@@ -277,7 +278,7 @@ require("node:module").syncBuiltinESMExports();
         ssh.write_text('#!/bin/bash\ncase "$*" in *"tar -x -C"*) cat > "$CAPTURE" ;; esac\n')
         ssh.chmod(0o755)
         archive = self.root / 'build.tar'
-        result = run(['bash', str(HERE / 'build_agent_image.sh'), str(source)],
+        result = run([str(HERE.parent / 'rv'), 'build_agent_image', str(source)],
                      env={'HOME': str(home), 'PATH': f'{bin_dir}:{os.environ["PATH"]}',
                           'K3S_SSH': 'fake', 'CAPTURE': str(archive)}, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -295,7 +296,7 @@ require("node:module").syncBuiltinESMExports();
         ssh.write_text('#!/bin/bash\necho "$*" >> "$CALLS"\ncase "$*" in *"tar -x -C"*) cat > /dev/null ;; esac\n')
         ssh.chmod(0o755)
         calls = self.root / 'build-calls'
-        result = run(['bash', str(HERE.parent / 'k3s' / 'build_image.sh'), 'openim', str(self.origin), 'no-such-ref'],
+        result = run([str(HERE.parent / 'rv'), 'build_image', 'openim', str(self.origin), 'no-such-ref'],
                      env={'PATH': f'{bin_dir}:{os.environ["PATH"]}', 'K3S_SSH': 'fake', 'CALLS': str(calls)}, stdin=subprocess.DEVNULL)
         self.assertEqual(result.returncode, 128, result.stdout + result.stderr)
         self.assertNotIn('docker build', calls.read_text())
@@ -342,7 +343,7 @@ require("node:module").syncBuiltinESMExports();
 
     def test_secrets_refuses_success_when_a_key_the_jobs_need_is_missing(self):
         env = {**self.fake_ssh(), 'HOME': str(self.root / 'home'), 'GH_TOKEN_THEO': 'token', 'GH_TOKEN_HARVEY': '', 'OPENCODE_API_KEY': ''}
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'secrets'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'secrets'], env=env)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('thiếu GH_TOKEN_HARVEY', result.stderr)
 
@@ -352,7 +353,7 @@ require("node:module").syncBuiltinESMExports();
         sent = self.root / 'patch'
         ssh = self.root / 'ssh-bin/ssh'
         ssh.write_text(f'#!/bin/sh\ncase "$*" in *"patch secret"*) cat > "{sent}" ;; esac\n')
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'secrets'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'secrets'], env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(sorted(json.loads(sent.read_text())['stringData']), ['GH_TOKEN_HARVEY', 'GH_TOKEN_THEO', 'OPENCODE_API_KEY'])
 
@@ -366,7 +367,7 @@ require("node:module").syncBuiltinESMExports();
         pi.chmod(0o755)
         for target in (['p', '10'], ['https://github.com/o/r/pull/10']):
             with self.subTest(target=target):
-                result = run(['bash', str(HERE / 'rvctl.sh'), 'ask', *target, 'why this?'], env=env)
+                result = run([str(HERE.parent / 'rv'), 'ask', *target, 'why this?'], env=env)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, 'why this?')
 
@@ -374,7 +375,7 @@ require("node:module").syncBuiltinESMExports();
         home = self.fixture()
         env = {**self.fake_ssh(), 'HOME': str(home)}
         (self.root / 'ssh-bin/ssh').write_text('#!/bin/sh\nexit 255\n')
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'draft', 'p', '10'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'draft', 'p', '10'], env=env)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertFalse((self.root / 'review/reports/reviews/10.md').exists())
 
@@ -395,7 +396,7 @@ require("node:module").syncBuiltinESMExports();
         (self.root / 'repo.env').write_text('THEO_GIT_TOKEN=theo-seed\n')
         tokens = self.root / 'tokens.env'
         tokens.write_text('NOTION_TOKEN=old-notion')
-        result = run(['bash', str(HERE / 'set-secrets.sh'), str(tokens)], env=env, input='\n  harvey-new  \n\nkey-new\n')
+        result = run([str(HERE.parent / 'rv'), 'set_secrets', str(tokens)], env=env, input='\n  harvey-new  \n\nkey-new\n')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         sent = json.loads((self.root / 'patch').read_text())['stringData']
         self.assertEqual(sent, {'GH_TOKEN_THEO': 'theo-seed', 'GH_TOKEN_HARVEY': 'harvey-new', 'OPENCODE_API_KEY': 'key-new',
@@ -410,7 +411,7 @@ require("node:module").syncBuiltinESMExports();
         kept = 'GH_TOKEN_THEO=a\nGH_TOKEN_HARVEY=b\nOPENCODE_API_KEY=c\nCLAUDE_CREDENTIALS_B64=old\n'
         for flags, expected in (([], 'old'), (['--refresh-credentials'], 'cmVuZXdlZA==')):
             tokens.write_text(kept)
-            result = run(['bash', str(HERE / 'set-secrets.sh'), *flags, str(tokens)], env=env, input='\n\n\n\n')
+            result = run([str(HERE.parent / 'rv'), 'set_secrets', *flags, str(tokens)], env=env, input='\n\n\n\n')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(f'CLAUDE_CREDENTIALS_B64={expected}\n', tokens.read_text())
 
@@ -418,7 +419,7 @@ require("node:module").syncBuiltinESMExports();
         env = self.token_env(login='')
         tokens = self.root / 'tokens.env'
         tokens.write_text('GH_TOKEN_THEO=a\n')
-        result = run(['bash', str(HERE / 'set-secrets.sh'), str(tokens)], env=env, input='\n')
+        result = run([str(HERE.parent / 'rv'), 'set_secrets', str(tokens)], env=env, input='\n')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertFalse((self.root / 'patch').exists())
         self.assertEqual(tokens.read_text(), 'GH_TOKEN_THEO=a\n')
@@ -431,7 +432,7 @@ require("node:module").syncBuiltinESMExports();
         gh.chmod(0o755)
         tokens = self.root / 'tokens.env'
         tokens.write_text('THEO_GIT_TOKEN=abc\nOPENCODE_API_KEY=12345\n')
-        result = run(['bash', str(HERE / 'check-tokens.sh'), str(tokens)], env=env)
+        result = run([str(HERE.parent / 'rv'), 'check_tokens', str(tokens)], env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
             'GH_TOKEN_THEO  login=WHO-ABC scopes=[repo, gist] đọc swaglive/swag-server: 42',
@@ -443,12 +444,12 @@ require("node:module").syncBuiltinESMExports();
     def test_secrets_patches_when_every_required_key_is_there(self):
         env = {**self.fake_ssh(), 'HOME': str(self.root / 'home'), 'GH_TOKEN_THEO': 'token', 'GH_TOKEN_HARVEY': 'token',
                'OPENCODE_API_KEY': 'token', 'NOTION_TOKEN': 'token'}
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'secrets'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'secrets'], env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('patch secret agent-secrets --type=merge', (self.root / 'ssh-calls').read_text())
 
     def agent_state(self, drafts, posts=(), jobs="", statuses=None):
-        """Runs agent_state.sh with a fake node: the pod side runs the real scan over a throwaway checkout."""
+        """Runs rv agent_state with a fake node: the pod side runs the real scan over a throwaway checkout."""
         checkout = self.root / 'co'
         reviews = checkout / 'reports' / 'reviews'
         (reviews / 'evidence').mkdir(parents=True, exist_ok=True)
@@ -479,7 +480,7 @@ exit 0
         (bindir / 'ssh').chmod(0o755)
         cfg = self.root / 'as-projects.json'
         cfg.write_text(json.dumps({"p": {"repo": "o/r", "dir": str(checkout), "tokenVar": "T"}}))
-        result = run(['bash', str(HERE / 'agent_state.sh')], env={'PATH': f'{bindir}:{os.environ["PATH"]}', 'K3S_SSH': 'root@node', 'PROJECTS': str(cfg)})
+        result = run([str(HERE.parent / 'rv'), 'agent_state'], env={'PATH': f'{bindir}:{os.environ["PATH"]}', 'K3S_SSH': 'root@node', 'PROJECTS': str(cfg)})
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
@@ -525,11 +526,11 @@ exit 0
             (memory / 'MEMORY.md').write_text('index\n')
             (memory / 'a.md').write_text('a\n')
         env = {**self.fake_ssh(pod_home=remote), 'HOME': str(local)}
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'memory-diff'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'memory-diff'], env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('khớp', result.stdout)
         (remote / '.pi/agent/memory/global/pod.md').write_text('pod note\n')
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'memory-diff'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'memory-diff'], env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('pod:      ', result.stdout)
         self.assertIn('memory/global/pod.md', result.stdout)
@@ -545,7 +546,7 @@ exit 0
             (remote / name).write_text(name)
         (remote / 'evidence/10/run.txt').write_text('run')
         env = {**self.fake_ssh(pod_home=self.root / 'pod-home', pod_dir=remote.parent.parent, local_dir=local), 'HOME': str(home)}
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'fetch', 'p', '10'], env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((local / 'reports/reviews/10.md').read_text(), '10.md')
         self.assertTrue((local / 'reports/reviews/10-r2.md').exists())
@@ -561,14 +562,14 @@ exit 0
         gate_env = {**env, 'RV': str(local), 'HANDBOOK': str(local / 'file.txt'), 'REVIEWER': 'r', 'REPO': 'o/r',
                     'WT_PREFIX': 'review-pr-', 'FAKE_HEAD': git(self.origin, 'rev-parse', 'HEAD').stdout.strip(),
                     'FAKE_BASE': 'develop', 'FAKE_BODY': '## PR Dependencies\n- None\n', 'GATES': '00'}
-        for script in ('gate_intake.sh', 'pipeline_status.sh'):
-            result = run(['bash', str(HERE.parent / script), '10'], env=gate_env)
+        for script in ('gate_intake', 'pipeline_status'):
+            result = run([str(HERE.parent / 'rv'), script, '10'], env=gate_env)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('PASS', result.stdout)
 
         (local / 'reports/reviews/10.md').write_text('my edit')
         (local / 'reports/reviews/10-r2.md').unlink()
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'fetch', 'p', '10'], env=env)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((local / 'reports/reviews/10.md').read_text(), 'my edit')
         self.assertFalse((local / 'reports/reviews/10-r2.md').exists())
@@ -578,7 +579,7 @@ exit 0
         local = self.root / 'review'
         (self.root / 'remote-review/reports/reviews').mkdir(parents=True)
         env = {**self.fake_ssh(pod_home=self.root / 'pod-home', pod_dir=self.root / 'remote-review', local_dir=local), 'HOME': str(home)}
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'fetch', 'p', '10'], env=env)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('cluster không có', result.stderr)
         self.assertFalse((local / 'reports').exists())
@@ -596,7 +597,7 @@ exit 0
         (evidence / 'run.txt').symlink_to('elsewhere')
         env = {**self.fake_ssh(pod_home=self.root / 'pod-home', pod_dir=remote.parent.parent, local_dir=local), 'HOME': str(home)}
         for flags in ([], ['--force']):
-            result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10', *flags], env=env)
+            result = run([str(HERE.parent / 'rv'), 'fetch', 'p', '10', *flags], env=env)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(existing.read_text(), 'local work')
             self.assertFalse(existing.is_symlink())
@@ -607,7 +608,7 @@ exit 0
         target = self.root / 'outside'
         target.write_text('outside')
         existing.symlink_to(target)
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10', '--force'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'fetch', 'p', '10', '--force'], env=env)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(target.read_text(), 'outside')
         self.assertTrue(existing.is_symlink())
@@ -618,7 +619,7 @@ exit 0
         outside_dir.mkdir()
         (outside_dir / 'run.txt').write_text('untouched')
         local_evidence.symlink_to(outside_dir, target_is_directory=True)
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10', '--force'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'fetch', 'p', '10', '--force'], env=env)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((outside_dir / 'run.txt').read_text(), 'untouched')
 
@@ -632,18 +633,18 @@ exit 0
         remote.mkdir(parents=True)
         (remote / '10.md').write_text('draft')
         env = {**self.fake_ssh(pod_home=self.root / 'pod-home', pod_dir=remote.parent.parent, local_dir=local), 'HOME': str(home)}
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'fetch', 'p', '10'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'fetch', 'p', '10'], env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((local / '.worktrees/review-pr-10').is_dir())
 
     def test_manual_review_refuses_a_pr_that_already_has_a_running_job(self):
         home = self.fixture()
         env = {**self.fake_ssh(jobs=[{'metadata': {'name': 'rv-p-10'}, 'status': {'active': 1}}]), 'HOME': str(home)}
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'review', 'p', '10'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'review', 'p', '10'], env=env)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / 'created-job.yaml').exists())
         env = {**self.fake_ssh(jobs=[]), 'HOME': str(home)}
-        result = run(['bash', str(HERE / 'rvctl.sh'), 'review', 'p', '10'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'review', 'p', '10'], env=env)
         self.assertEqual(result.returncode, 0, result.stderr)
         job = (self.root / 'created-job.yaml').read_text()
         self.assertIn('rv/pr: "10"', job)
@@ -668,7 +669,7 @@ exit 0
         (older / 'node').chmod(0o755)
         fake = self.fake_ssh()
         env = {**fake, 'PATH': f'{fake["PATH"].split(":")[0]}:/usr/bin:/bin', 'HOME': str(self.root / 'home')}
-        result = run(['/bin/bash', str(HERE / 'rvctl.sh'), 'status'], env=env)
+        result = run([str(HERE.parent / 'rv'), 'status'], env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('get jobs -o wide', (self.root / 'ssh-calls').read_text())
 
@@ -676,10 +677,10 @@ exit 0
         reviews = self.root / 'reports/reviews'
         tools = reviews / 'tools'
         tools.mkdir(parents=True)
-        (tools / 'build_payload.py').symlink_to(HERE.parent / 'build_payload.py')
+        (tools / 'rv').symlink_to(HERE.parent / 'rv')
         (reviews / '9901.md').write_text(f'Reviewed head: `{HEAD}`\nPlanned event: `APPROVE`\n')
         post = self.root / 'private post'
-        result = run([sys.executable, str(tools / 'build_payload.py'), '9901'], env={'POST_DIR': str(post)})
+        result = run([str(tools / 'rv'), 'build_payload', '9901'], env={'POST_DIR': str(post)})
         self.assertEqual(result.returncode, 0, result.stderr)
         payload = json.loads((post / '9901.review.json').read_text())
         self.assertEqual((payload['commit_id'], payload['event']), (HEAD, 'APPROVE'))
@@ -688,9 +689,9 @@ exit 0
         reviews = self.root / 'reports/reviews'
         tools = reviews / 'tools'
         tools.mkdir(parents=True)
-        (tools / 'build_payload.py').symlink_to(HERE.parent / 'build_payload.py')
+        (tools / 'rv').symlink_to(HERE.parent / 'rv')
         (reviews / '9901.md').write_text('# incomplete draft\n')
-        result = run([sys.executable, str(tools / 'build_payload.py'), '9901'], env={'POST_DIR': str(self.root / 'post')})
+        result = run([str(tools / 'rv'), 'build_payload', '9901'], env={'POST_DIR': str(self.root / 'post')})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('draft must include Reviewed head and Planned event', result.stderr)
         self.assertFalse((self.root / 'post/9901.review.json').exists())
@@ -701,6 +702,7 @@ exit 0
         tools = local / 'reports/reviews/tools'
         tools.mkdir(parents=True)
         (local / 'reports/reviews/9901.md').write_text(f'# Review\n\nReviewed head: `{HEAD}`\n\nPlanned event: `APPROVE`\n')
+        (tools / 'rv').symlink_to(HERE.parent / 'rv')
         (tools / '.pipeline-env').write_text('REPO=o/r\nREVIEWER=me\n')
         (tools / 'build_payload.py').write_text(BUILD_PAYLOAD)
         (tools / 'seen_from_table.py').write_text('')
@@ -743,9 +745,7 @@ exit 0
         self.assertFalse((self.root / 'calls.txt').exists())
 
     def use_the_real_builder(self):
-        builder = self.root / 'review/reports/reviews/tools/build_payload.py'
-        builder.unlink()
-        builder.symlink_to(HERE.parent / 'build_payload.py')
+        (self.root / 'review/reports/reviews/tools/build_payload.py').unlink()
 
     def test_post_yes_refuses_a_payload_the_dry_run_of_this_head_did_not_show(self):
         env = self.post_fixture()

@@ -202,7 +202,7 @@ export function checkSummary(text: string, body: string, event: string | null) {
   if (todo.length < yes.length) say("MANUAL", "summary-yes", `${yes.length} điểm Yes nhưng chỉ ${todo.length} việc cho tác giả: mỗi điểm Yes cần được một việc phủ (một việc phủ hai điểm thì bỏ qua)`);
 }
 
-// Same shape as the block build_payload.py turns into an inline comment; a heading that does not match is dropped without a word.
+// Same shape as the block build_payload turns into an inline comment; a heading that does not match is dropped without a word.
 const INLINE_BLOCK = String.raw`(?sm)^### \d+\. ` + "`([^`]+)`" + String.raw` L(\d+)(?:-L(\d+))? \((?:RIGHT|LEFT)\)\s*\n\n\*\*Comment \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao`;
 const CODE_LINE = "`" + String.raw`[\w./-]+\.(?:py|go|tsx?|jsx?|sql|sh|ya?ml|json|toml|md|java|rb|rs|html|css):\d+(?:-\d+)?` + "`";
 // A line the author fills in to say why this review has no inline comment (a PR-level finding, or the reviewer already commented the lines); the template's own `<...>` placeholder does not count.

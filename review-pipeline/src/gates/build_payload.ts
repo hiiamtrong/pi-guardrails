@@ -15,7 +15,7 @@ type Comment = { path: string; side: string; body: string; line: number; start_l
 
 export function cli([reviews, number]: string[]): number {
   if (!number) {
-    console.error("usage: build_payload.py <PR>");
+    console.error("usage: rv build_payload <PR>");
     return 1;
   }
   const out = resolve(process.env.POST_DIR ?? "/tmp/rv/post");
@@ -23,7 +23,7 @@ export function cli([reviews, number]: string[]): number {
   const draft = readText(join(reviews, `${number}.md`));
 
   if (!draft.includes("## Comment đã có")) {
-    console.error(`WARNING: ${number}.md has no '## Comment đã có' section: list every review and comment incl. bots with tools/comments_seen.sh before posting`);
+    console.error(`WARNING: ${number}.md has no '## Comment đã có' section: list every review and comment incl. bots with rv comments_seen before posting`);
   }
 
   const sha = draft.match(/Reviewed head: `([0-9a-f]{40})`/)?.[1];

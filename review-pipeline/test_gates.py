@@ -30,7 +30,7 @@ def check_runs(log, head, changed=None):
             listing = pathlib.Path(tmp) / 'changed.txt'
             listing.write_text('\n'.join(changed))
             extra = ['--changed', str(listing)]
-        done = subprocess.run([sys.executable, '-I', str(HERE / 'check_runs.py'), '--head', head, *extra, str(path)],
+        done = subprocess.run([str(HERE / 'rv'), 'check_runs', '--head', head, *extra, str(path)],
                               capture_output=True, text=True)
     return done.returncode, done.stdout
 
@@ -68,12 +68,13 @@ class CheckRunsHead(unittest.TestCase):
 
 
 class RunTestsWrapper(unittest.TestCase):
-    """run_tests_rc.sh keeps pytest's rc, absorbs one transient empty run, and never hides a real failure."""
+    """rv run_tests_rc keeps pytest's rc, absorbs one transient empty run, and never hides a real failure."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.rv = pathlib.Path(self.tmp.name)
         tools = self.rv / 'reports' / 'reviews' / 'tools'
         tools.mkdir(parents=True)
+        (tools / 'rv').symlink_to(HERE / 'rv')
         self.fake = tools / 'run_pr_tests.sh'
         self.handbook = self.rv / 'HANDBOOK.md'
         self.handbook.write_text('handbook\n')
@@ -86,7 +87,7 @@ class RunTestsWrapper(unittest.TestCase):
         self.fake.chmod(0o755)
 
     def run_rc(self, *args):
-        return subprocess.run(['bash', str(HERE / 'run_tests_rc.sh'), *args],
+        return subprocess.run([str(HERE / 'rv'), 'run_tests_rc', *args],
                               env={**os.environ, 'RV': str(self.rv), 'HANDBOOK': str(self.handbook), 'REVIEW_PIPELINE_HOME': str(self.rv)},
                               capture_output=True, text=True)
 
@@ -130,7 +131,7 @@ exit 0
         stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{argv}"\n')
         stub.chmod(0o755)
         env = {**os.environ, 'RV': str(self.rv), 'HANDBOOK': str(self.handbook), 'RV_BIN': str(stub)}
-        result = subprocess.run(['bash', str(HERE / 'run_tests_rc.sh'), '20152'], env=env, capture_output=True, text=True)
+        result = subprocess.run([str(HERE / 'rv'), 'run_tests_rc', '20152'], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 3)
         args = argv.read_text().splitlines()
         self.assertEqual(args[args.index('--exit') + 1], '3')
@@ -144,7 +145,7 @@ exit 0
         stub.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k != 'K3S_SSH'}
         env.update(RV=str(self.rv), HANDBOOK=str(self.handbook), RV_BIN=str(stub), **extra_env)
-        r = subprocess.run(['bash', str(HERE / 'run_tests_rc.sh'), *args], env=env, capture_output=True, text=True)
+        r = subprocess.run([str(HERE / 'rv'), 'run_tests_rc', *args], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 3, r.stderr)
         self.assertNotIn('retrying', r.stderr)
         return calls.read_text().splitlines()
@@ -156,7 +157,6 @@ exit 0
         self.assertIn('pytest_rc=VOID', rows[0])
 
     def test_a_setup_failure_the_shared_runner_recorded_is_counted_once_with_its_pr(self):
-        self.fake.symlink_to(HERE / 'run_pr_tests.sh')  # linked, as the extension deploys it
         worktree = self.rv / '.worktrees' / 'swag-pr-7'
         worktree.mkdir(parents=True)
         rows = self.rows_after(str(worktree), REVIEW_ENV='local')
@@ -166,25 +166,22 @@ exit 0
     def test_void_is_recorded_when_the_wrapper_is_called_from_inside_the_tools_folder(self):
         self.write_fake('exit 127\n')
         tools = self.fake.parent
-        (tools / 'run_tests_rc.sh').symlink_to(HERE / 'run_tests_rc.sh')
-        calls = self.rv / 'calls'
-        (tools / 'rv').write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
-        (tools / 'rv').chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k != 'RV_BIN'}
-        env.update(RV=str(self.rv), HANDBOOK=str(self.handbook))
-        result = subprocess.run(['bash', 'run_tests_rc.sh', '20152'], cwd=tools, env=env, capture_output=True, text=True)
+        env.update(RV=str(self.rv), HANDBOOK=str(self.handbook), REVIEW_PIPELINE_HOME=str(self.rv))
+        result = subprocess.run(['sh', 'rv', 'run_tests_rc', '20152'], cwd=tools, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertIn('pytest_rc=VOID', calls.read_text())
+        errors = subprocess.run([str(HERE / 'rv'), 'errors', '--json'], env=env, capture_output=True, text=True, check=True).stdout
+        self.assertIn('pytest_rc=VOID', errors)
 
 
 class PrTestsLocal(unittest.TestCase):
-    """run_pr_tests.sh on the local compose stack, against a fake docker."""
+    """rv run_pr_tests on the local compose stack, against a fake docker."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.tmp.name)
         tools = self.root / 'reports' / 'reviews' / 'tools'
         tools.mkdir(parents=True)
-        (tools / 'run_pr_tests.sh').symlink_to(HERE / 'run_pr_tests.sh')
+        (tools / 'rv').symlink_to(HERE / 'rv')
         (self.root / 'compose.yaml').write_text('services: {}\n')
         self.wt = self.root / 'wt'
         self.wt.mkdir()
@@ -200,7 +197,7 @@ class PrTestsLocal(unittest.TestCase):
         docker.chmod(0o755)
         env = {k: v for k, v in os.environ.items() if k not in ('K3S_SSH', 'RV')}
         env.update(PATH=f'{self.bin}:{os.environ["PATH"]}', REVIEW_ENV='local', RV_BIN='true', **extra_env)
-        return subprocess.run(['bash', str(self.root / 'reports/reviews/tools/run_pr_tests.sh'), str(self.wt)], env=env, capture_output=True, text=True, timeout=60)
+        return subprocess.run([str(self.root / 'reports/reviews/tools/rv'), 'run_pr_tests', str(self.wt)], env=env, capture_output=True, text=True, timeout=60)
 
     def test_a_stop_sent_while_compose_is_busy_never_starts_the_tests(self):
         # A child spawned and killed at once leaves no other trace, so record the spawn itself.
@@ -230,16 +227,16 @@ require("node:module").syncBuiltinESMExports();
 
 
 class PrTestsK3sGuard(unittest.TestCase):
-    """run_pr_tests.sh must not let an unconfirmed k3s run exit 0 and read as a pass."""
+    """rv run_pr_tests must not let an unconfirmed k3s run exit 0 and read as a pass."""
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.tmp.name)
         tools = self.root / 'reports' / 'reviews' / 'tools'
-        (tools / 'k3s').mkdir(parents=True)
-        # run_pr_tests.sh resolves REPO from its own location (T/../../..), so the temp root only becomes
+        tools.mkdir(parents=True)
+        # run_pr_tests resolves REPO from its own location (T/../../..), so the temp root only becomes
         # the repo when the script sits in the deployed reports/reviews/tools layout.
-        (tools / 'run_pr_tests.sh').symlink_to(HERE / 'run_pr_tests.sh')  # linked, as the extension deploys it
-        self.stub = tools / 'k3s' / 'rv_k3s.sh'
+        (tools / 'rv').symlink_to(HERE / 'rv')  # linked, as the extension deploys it
+        self.stub = tools / 'k3s.sh'
         self.wt = self.root / 'wt'
         self.wt.mkdir()
 
@@ -249,7 +246,7 @@ class PrTestsK3sGuard(unittest.TestCase):
     def run_k3s(self, stub_body):
         self.stub.write_text('#!/bin/sh\n' + stub_body)
         self.stub.chmod(0o755)
-        return subprocess.run(['bash', str(self.root / 'reports' / 'reviews' / 'tools' / 'run_pr_tests.sh'), str(self.wt), 'tests/test_hashtag.py'],
+        return subprocess.run([str(self.root / 'reports' / 'reviews' / 'tools' / 'rv'), 'run_pr_tests', str(self.wt), 'tests/test_hashtag.py'],
                               env={**os.environ, 'K3S_SSH': 'reviewer@node', 'REVIEW_ENV': 'k3s'},
                               capture_output=True, text=True)
 
@@ -258,14 +255,14 @@ class PrTestsK3sGuard(unittest.TestCase):
         argv = self.root / 'argv'
         recorder.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{argv}"\n')
         recorder.chmod(0o755)
-        # Like the real rv_k3s.sh, the stub records its own exit through RV_BIN.
+        # Like the real rv k3s, the stub records its own exit through RV_BIN.
         self.stub.write_text('#!/bin/sh\n"$RV_BIN" record --component k3s\necho "Error: runner unavailable"\nexit "$FAKE_EXIT"\n')
         self.stub.chmod(0o755)
-        script = self.root / 'reports/reviews/tools/run_pr_tests.sh'
+        script = self.root / 'reports/reviews/tools/rv'
         for code in (123, 124, 125):
             with self.subTest(code=code):
                 env = {**os.environ, 'K3S_SSH': 'reviewer@node', 'REVIEW_ENV': 'k3s', 'RV_BIN': str(recorder), 'FAKE_EXIT': str(code)}
-                result = subprocess.run(['bash', str(script), str(self.wt), 'tests/test_hashtag.py'], env=env, capture_output=True, text=True)
+                result = subprocess.run([str(script), 'run_pr_tests', str(self.wt), 'tests/test_hashtag.py'], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, code)
                 args = argv.read_text().splitlines()
                 argv.unlink()
@@ -319,7 +316,7 @@ class ParallelNotes(unittest.TestCase):
     def test_forty_notes_at_once_all_succeed_and_all_land(self):
         with tempfile.TemporaryDirectory() as rv:
             env = {'RV': rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin'}
-            procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'note', '1', '00', '--msg', f'n{i}'],
+            procs = [subprocess.Popen([str(HERE / 'rv'), 'pipeline_step', 'note', '1', '00', '--msg', f'n{i}'],
                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(40)]
             results = []
             for p in procs:
@@ -339,7 +336,7 @@ from ts_bridge import TsModule
 
 
 def step(rv, *args, check=True, env=None):
-    done = subprocess.run([sys.executable, '-I', str(HERE / 'pipeline_step.py'), *args],
+    done = subprocess.run([str(HERE / 'rv'), 'pipeline_step', *args],
                           env={'RV': rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'REVIEW_PIPELINE_HOME': rv, **(env or {})}, capture_output=True, text=True)
     if check:
         assert done.returncode == 0, done.stderr
@@ -449,7 +446,7 @@ class OrcaPane(Session):
 class Server(Session):
     def test_two_reviews_started_at_once_each_get_their_own_page(self):
         for _ in range(4):
-            procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'begin', pr, '--no-open'],
+            procs = [subprocess.Popen([str(HERE / 'rv'), 'pipeline_step', 'begin', pr, '--no-open'],
                                       env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                      for pr in ('1', '2')]
             for proc in procs:
@@ -465,7 +462,7 @@ class Server(Session):
 
     def test_two_begins_for_the_same_review_at_once_start_one_server(self):
         for _ in range(4):
-            procs = [subprocess.Popen([sys.executable, '-I', str(HERE / 'pipeline_step.py'), 'begin', '1', '--no-open'],
+            procs = [subprocess.Popen([str(HERE / 'rv'), 'pipeline_step', 'begin', '1', '--no-open'],
                                       env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                      for _ in range(2)]
             for proc in procs:
@@ -529,7 +526,7 @@ class WaitingStep(Session):
 
 
 class StackedBase(unittest.TestCase):
-    """gate_intake.sh against a fake gh: the base of a stacked PR is the head ref of the parent PR named in its description."""
+    """rv gate_intake against a fake gh: the base of a stacked PR is the head ref of the parent PR named in its description."""
 
     FAKE_GH = """#!/usr/bin/env python3
 import os, sys
@@ -581,9 +578,9 @@ elif 'issues/9' in a[1]:
                 env.setdefault('GATES', '00')
                 (repo / 'reports/reviews').mkdir(parents=True, exist_ok=True)
                 (repo / 'reports/reviews/9.md').write_text('draft\n')
-            script = 'pipeline_status.sh' if status else 'gate_intake.sh'
+            script = 'pipeline_status' if status else 'gate_intake'
             args = [] if default_wt or status else [str(repo)]
-            done = subprocess.run(['/bin/bash', str((script_dir or HERE) / script), '9', *args], capture_output=True, text=True, env=env)
+            done = subprocess.run([str((script_dir or HERE) / 'rv'), script, '9', *args], capture_output=True, text=True, env=env)
         return done.returncode, done.stdout
 
     def test_no_reviewer_token_aborts_instead_of_reading_as_the_active_gh_account(self):
@@ -616,11 +613,11 @@ elif 'issues/9' in a[1]:
         self.assertEqual(code, 0, out)
         self.assertRegex(out, r'02 +impact-map +PASS')
 
-    def test_gate_02_in_a_tools_folder_built_before_consumer_impact_existed_still_runs_the_check(self):
+    def test_gate_02_in_a_tools_folder_without_the_consumer_impact_guide_still_runs_the_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             overlay = pathlib.Path(tmp)
             for item in HERE.iterdir():
-                if item.is_file() and item.name not in ('consumer_impact.py', 'consumer-impact.md'):
+                if item.is_file() and item.name != 'consumer-impact.md':
                     (overlay / item.name).symlink_to(item)
             code, out = self.run_gate('develop', 'Fix Link pagination', '', default_wt=True, status=True, edit=self.map_edit,
                                       extra_env={'GATES': '02', 'IMPACT_SECTIONS': '1'}, script_dir=overlay)
@@ -770,7 +767,7 @@ esac
     def run_step(self, action, step_no, now_head, down=False):
         env = {'RV': self.rv, 'PATH': f'{self.rv}/bin:{NODE_DIR}:/usr/bin:/bin', 'REPO': 'o/r', 'REVIEWER': 'r', 'FAKE_HEAD': now_head,
                'PYTHONDONTWRITEBYTECODE': '1', **({'FAKE_GH_DOWN': '1'} if down else {})}
-        return subprocess.run([sys.executable, '-I', str(HERE / 'pipeline_step.py'), action, '9', step_no], env=env, capture_output=True, text=True)
+        return subprocess.run([str(HERE / 'rv'), 'pipeline_step', action, '9', step_no], env=env, capture_output=True, text=True)
 
     def test_a_step_after_00_stops_when_github_has_a_newer_head(self):
         (self.work / 'head.sha').write_text('a' * 40 + '\n')
@@ -783,23 +780,23 @@ esac
     def script(self, name, *args, without=()):
         env = {'RV': self.rv, 'PATH': f'{self.rv}/bin:{NODE_DIR}:/usr/bin:/bin', 'REPO': 'o/r', 'REVIEWER': 'r', 'FAKE_HEAD': ''}
         env = {k: v for k, v in env.items() if k not in without}
-        return subprocess.run(['/bin/bash', str(HERE / name), '9', *args], env=env, capture_output=True, text=True)
+        return subprocess.run([str(HERE / 'rv'), name, '9', *args], env=env, capture_output=True, text=True)
 
     def test_a_head_check_without_a_reviewer_says_nothing(self):
         (self.work / 'head.sha').write_text('a' * 40 + '\n')
-        done = self.script('check_head.sh', without=('REVIEWER',))
+        done = self.script('check_head', without=('REVIEWER',))
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '', ''))
 
     def test_a_pr_without_comments_lists_nothing(self):
         for mode in (['--ids'], []):
-            done = self.script('comments_seen.sh', *mode)
+            done = self.script('comments_seen', *mode)
             self.assertEqual((done.returncode, done.stdout), (0, ''), done.stderr)
 
     def test_a_crash_is_not_reported_as_unseen_comments(self):
         seen = pathlib.Path(self.rv, 'seen')
         seen.write_text('')
         seen.chmod(0)
-        done = self.script('comments_seen.sh', '--unseen', str(seen))
+        done = self.script('comments_seen', '--unseen', str(seen))
         self.assertEqual(done.returncode, 2, done.stderr)
 
     def test_done_stops_too_so_a_gate_does_not_pass_on_the_old_head(self):
@@ -829,7 +826,7 @@ class LedgerHook(unittest.TestCase):
         self.tools = pathlib.Path(self.rv, 'tools')
         self.tools.mkdir()
         for item in HERE.iterdir():
-            if item.is_file() and item.suffix in ('.py', '.sh', '.md') and not item.name.startswith('test_'):
+            if item.is_file() and (item.suffix == '.md' or item.name == 'rv'):
                 (self.tools / item.name).symlink_to(item)
         self.argv = pathlib.Path(self.rv, 'argv.txt')
 
@@ -846,7 +843,7 @@ class LedgerHook(unittest.TestCase):
     def done(self, step_no='00', recorder='printf "%s\\n" "$@" > "$ARGV_OUT"\n'):
         stub = self.fake('rv_stub', recorder)
         env = {'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': str(stub), 'ARGV_OUT': str(self.argv)}
-        return subprocess.run([sys.executable, '-I', str(self.tools / 'pipeline_step.py'), 'done', '1', step_no], env=env, capture_output=True, text=True)
+        return subprocess.run([str(self.tools / 'rv'), 'pipeline_step', 'done', '1', step_no], env=env, capture_output=True, text=True)
 
     def test_abort_item_is_recorded_with_step_and_pr(self):
         self.fake('pipeline_status.sh', 'echo "boom" >&2\nexit 2\n')
@@ -856,7 +853,7 @@ class LedgerHook(unittest.TestCase):
         self.assertEqual(result.returncode, 10, result.stderr)
         argv = self.argv.read_text().splitlines()
         self.assertEqual(argv[:1], ['record'])
-        for pair in (('--step', '00'), ('--pr', '1'), ('--component', 'gate'), ('--head', 'a' * 40), ('--message', 'ABORT: pipeline_status.sh dừng với exit 2: boom')):
+        for pair in (('--step', '00'), ('--pr', '1'), ('--component', 'gate'), ('--head', 'a' * 40), ('--message', 'ABORT: rv pipeline_status dừng với exit 2: boom')):
             self.assertEqual(argv[argv.index(pair[0]) + 1], pair[1], pair)
 
     def test_an_early_abort_is_recorded_here_and_the_gate_script_is_told_not_to(self):
@@ -902,7 +899,7 @@ class LedgerHook(unittest.TestCase):
         self.fake('pipeline_status.sh', 'echo "boom" >&2\nexit 2\n')
         recorded = self.done()
         broken = self.done(recorder='exit 9\n')
-        missing = subprocess.run([sys.executable, '-I', str(self.tools / 'pipeline_step.py'), 'done', '1', '00'],
+        missing = subprocess.run([str(self.tools / 'rv'), 'pipeline_step', 'done', '1', '00'],
                                  env={'RV': self.rv, 'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE': '1', 'RV_BIN': f'{self.rv}/no-such-rv'}, capture_output=True, text=True)
         self.assertEqual((recorded.returncode, broken.returncode, missing.returncode), (10, 10, 10))
         self.assertEqual(broken.stdout, recorded.stdout)
@@ -936,7 +933,7 @@ class MissingWorktreeAndSkippedAfterPost(unittest.TestCase):
         handbook.write_text('x')
         env = {'PATH': f'{NODE_DIR}:/usr/bin:/bin', 'RV': str(self.dir), 'HANDBOOK': str(handbook), 'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-',
                'RV_BIN': str(self.stub), **extra}
-        return subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)
+        return subprocess.run([str(HERE / 'rv'), 'pipeline_status', '9'], capture_output=True, text=True, env=env)
 
     def after(self, **extra):
         return self.run_gate('develop', '## PR Dependencies\n- None\n', '', work=self.work, default_wt=True, status=True,
@@ -1304,7 +1301,7 @@ class ImpactMapGate(unittest.TestCase):
             path = pathlib.Path(tmp) / 'impact-map.txt'
             if text is not None:
                 path.write_text(text)
-            done = subprocess.run([sys.executable, '-I', str(HERE / 'check_impact.py'), str(path),
+            done = subprocess.run([str(HERE / 'rv'), 'check_impact', str(path),
                                    '--head', head or self.HEAD_SHA, '--base', base or self.BASE_SHA],
                                   capture_output=True, text=True)
         return done.returncode, done.stdout
@@ -1518,7 +1515,7 @@ class SummaryGate(unittest.TestCase):
             (tmp / 'e.tsv').write_text('')
             subprocess.run(['git', 'init', '-q', str(tmp / 'wt')], check=True)
             env = {**os.environ, 'RV': str(tmp), 'RULES': rules}
-            return subprocess.run([sys.executable, '-I', str(HERE / 'check_draft.py'), '--triggers', str(tmp / 't.tsv'), '--expected', str(tmp / 'e.tsv'),
+            return subprocess.run([str(HERE / 'rv'), 'check_draft', '--triggers', str(tmp / 't.tsv'), '--expected', str(tmp / 'e.tsv'),
                                    '--wt', str(tmp / 'wt'), str(tmp / 'draft.md')], capture_output=True, text=True, env=env).stdout
 
     def test_main_runs_the_summary_gate_for_a_project_that_asks_for_it(self):
@@ -1566,7 +1563,7 @@ class LocalPaths(unittest.TestCase):
         cls.clp = TsModule('local_paths')
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, '-I', str(HERE / 'check_local_paths.py'), *args], capture_output=True, text=True)
+        return subprocess.run([str(HERE / 'rv'), 'check_local_paths', *args], capture_output=True, text=True)
 
     def test_it_finds_the_machine_local_paths(self):
         for text, want in (
@@ -1634,9 +1631,9 @@ class BuildPayload(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = pathlib.Path(tmp.name)
         (root / 'tools').mkdir()
-        (root / 'tools/build_payload.py').symlink_to(HERE / 'build_payload.py')
+        (root / 'tools/rv').symlink_to(HERE / 'rv')
         (root / '9.md').write_bytes(draft_text.encode())
-        done = subprocess.run([sys.executable, str(root / 'tools/build_payload.py'), '9'], env=dict(os.environ, POST_DIR=str(root / 'post')),
+        done = subprocess.run([str(root / 'tools/rv'), 'build_payload', '9'], env=dict(os.environ, POST_DIR=str(root / 'post')),
                               capture_output=True, text=True)
         return done, root / 'post'
 
@@ -1686,13 +1683,12 @@ sys.stdout.buffer.write((f[key] + '\\n').encode())
         for folder in ('bin', 'tools', 'post', 'rv/reports/reviews/tools'):
             (self.tmp / folder).mkdir(parents=True)
         self.script('bin/gh', self.FAKE_GH)
-        self.script('tools/rv', '#!/bin/sh\nprintf "%s\\n" "$@" > "' + str(self.tmp / 'ledger.txt') + '"\n')
+        self.script('bin/ledger', '#!/bin/sh\nprintf "%s\\n" "$@" > "' + str(self.tmp / 'ledger.txt') + '"\n')
         self.script('tools/check_base.sh', '#!/bin/sh\n[ "$3" = develop ]\n')
         self.script('tools/pipeline_status.sh', '#!/bin/sh\necho "GATE 05 PASS"\n[ "$DRAFT" = "$RV/reports/reviews/9.md" ]\n')
         self.script('rv/reports/reviews/tools/comments_seen.sh', '#!/bin/sh\nexit 0\n')
-        for name in ('seen_from_table.py', 'check_local_paths.py', 'post_guard.sh'):
-            if (HERE / name).exists():
-                (self.tmp / 'tools' / name).symlink_to(HERE / name)
+        for folder in ('tools', 'rv/reports/reviews/tools'):
+            (self.tmp / folder / 'rv').symlink_to(HERE / 'rv')
         (self.tmp / 'rv/reports/reviews/9.md').write_text(self.DRAFT)
         self.gh: dict = {'user': 'me', 'state': 'open false ' + 'a' * 40 + ' develop', 'files': 'b.py\na.py', 'branch': self.DEV,
                    'compare': 'docs/x.md', 'body': '## PR\r\nline two\r'}
@@ -1729,7 +1725,7 @@ sys.stdout.buffer.write((f[key] + '\\n').encode())
         self.script('post/9-guard.sh', script)
         (self.tmp / 'gh.json').write_text(json.dumps(self.gh))
         env = {'PATH': f'{self.tmp}/bin:{os.environ["PATH"]}', 'HOME': str(self.tmp), 'RV': str(self.tmp / 'rv'),
-               'TOOLS_DIR': str(self.tmp / 'tools'), 'POST_DIR': str(self.tmp / 'post'), 'FAKE_GH_STATE': str(self.tmp / 'gh.json')}
+               'TOOLS_DIR': str(self.tmp / 'tools'), 'POST_DIR': str(self.tmp / 'post'), 'RV_BIN': str(self.tmp / 'bin/ledger'), 'FAKE_GH_STATE': str(self.tmp / 'gh.json')}
         if watch is not None:
             env.update(BASE_BRANCH='develop', WATCH_PATHS=watch)
         return subprocess.run(['bash', str(self.tmp / 'post/9-guard.sh')], cwd=self.tmp, env=env, capture_output=True, text=True)
@@ -1905,16 +1901,9 @@ class NonAsciiChangedFile(unittest.TestCase):
             env = {'PATH': f'{bin_dir}:{pathlib.Path(sys.executable).parent}:{NODE_DIR}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook),
                    'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': 'develop', 'FAKE_BODY': 'Fix Link pagination',
                    'FAKE_PARENT_REF': '', 'GATES': '02', 'IMPACT_SECTIONS': '1'}
-            done = subprocess.run(['/bin/bash', str(HERE / 'pipeline_status.sh'), '9'], capture_output=True, text=True, env=env)
+            done = subprocess.run([str(HERE / 'rv'), 'pipeline_status', '9'], capture_output=True, text=True, env=env)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertRegex(done.stdout, r'02 +impact-map +PASS')
-
-
-class Launchers(unittest.TestCase):
-    def test_importing_a_launcher_does_not_start_node(self):
-        code = 'import sys; sys.path.insert(0, sys.argv[1]); import pipeline_step, pipeline_ui; print("still python")'
-        r = subprocess.run([sys.executable, '-I', '-B', '-c', code, str(pathlib.Path(__file__).resolve().parent)], capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stdout), (0, 'still python\n'), r.stderr)
 
 
 if __name__ == '__main__':

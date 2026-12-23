@@ -1,4 +1,5 @@
-// run_review.ts <project> <PR>   What it does: agent/run_review.sh.
+// run_review.ts <project> <PR>, run as `rv run_review`. One unattended review of a PR, steps 00 to 05, inside the agent pod.
+// The project's GitHub token and a model credential come from the environment.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, constants as fsConstants, existsSync, fchmodSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
@@ -29,7 +30,7 @@ function prune(dir: string, days: number): void {
 
 export async function main([name, pr]: string[]): Promise<number> {
   const env = process.env;
-  if (!name || !pr) throw new Stop("usage: run_review.sh <project> <PR>", 1);
+  if (!name || !pr) throw new Stop("usage: rv run_review <project> <PR>", 1);
   if (!/^[0-9]+$/.test(pr)) throw new Stop(`ABORT: PR phải là số, nhận được '${pr}'`, 2);
   const config = env.PROJECTS || "/etc/review/projects.json";
   const projects: Record<string, Project> = JSON.parse(readFileSync(config, "utf8"));
@@ -39,7 +40,7 @@ export async function main([name, pr]: string[]): Promise<number> {
   const token = env[tokenVar];
   if (!token) throw new Stop(`ABORT: ${tokenVar} trống: secret agent-secrets thiếu token GitHub chỉ đọc của ${reviewer}`, 3);
 
-  // The pod's router sends every tier to opencode-go (auto-router.json next to run_review.sh), so only that key is required; the Claude login
+  // The pod's router sends every tier to opencode-go (/opt/agent/auto-router.json), so only that key is required; the Claude login
   // is used when a tier names claude-bridge or when MODEL pins one.
   let model = env.MODEL || "router";
   if (model.includes("__")) {
@@ -54,7 +55,7 @@ export async function main([name, pr]: string[]): Promise<number> {
     // An expired key fails every turn with a bare 401 half an hour in; refuse it now, before a pod is wasted.
     // curl, not fetch: the pod only reaches out through HTTPS_PROXY, which fetch does not read.
     const code = spawnSync("curl", ["-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "20", "-H", `Authorization: Bearer ${env.OPENCODE_API_KEY}`, "https://opencode.ai/inference/go/openai/v1/models"], { encoding: "utf8" }).stdout ?? "";
-    if (code === "401" || code === "403") throw new Stop(`ABORT: OPENCODE_API_KEY bị từ chối (${code}): tạo key mới ở https://opencode.ai/console/account#api-keys rồi chạy set-secrets.sh`, 3);
+    if (code === "401" || code === "403") throw new Stop(`ABORT: OPENCODE_API_KEY bị từ chối (${code}): tạo key mới ở https://opencode.ai/console/account#api-keys rồi chạy rv set_secrets`, 3);
     if (code !== "200") console.error(`WARN: không kiểm được OPENCODE_API_KEY (HTTP ${code}), vẫn chạy`);
   }
 
@@ -140,7 +141,7 @@ export async function main([name, pr]: string[]): Promise<number> {
 
   // Red gates are the normal outcome the human reads, so the table is recorded whatever its exit code.
   const finished = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-  const status = spawnSync("sh", ["-c", 'exec "$0" "$1" 2>&1', `${dir}/reports/reviews/tools/pipeline_status.sh`, pr], { encoding: "utf8" });
+  const status = spawnSync("sh", ["-c", 'exec "$0" pipeline_status "$1" 2>&1', `${dir}/reports/reviews/tools/rv`, pr], { encoding: "utf8" });
   writeFileSync(`${evidence}/auto-status.txt`, `project=${name} pr=${pr} rc=${rc} finished=${finished}\n${status.stdout ?? ""}`);
   removePrWorktrees(dir, pr);
   prune(`${env.HOME}/.pi/agent/sessions`, 14);

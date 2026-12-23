@@ -1,5 +1,5 @@
 # The review agent: the same Pi as the reviewer's machine (same version, settings.json, packages, skills, prompts, memory), plus what the pipeline's
-# scripts call (gh, git, jq, python3.12, kubectl). Built on the k3s node by build_agent_image.sh (k3s has no registry).
+# scripts call (gh, git, jq, python3.12, kubectl). Built on the k3s node by `rv build_agent_image` (k3s has no registry).
 # The scripts say python3.12 by name, hence the python base with node copied in.
 FROM node:24-bookworm-slim AS pi
 RUN npm install -g @earendil-works/pi-coding-agent@1.5.0

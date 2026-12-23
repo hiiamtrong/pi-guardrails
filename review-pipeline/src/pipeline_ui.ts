@@ -1,4 +1,4 @@
-// The review page on 127.0.0.1 and the step model behind it. Ported from pipeline_ui.py: same markup, same labels, same
+// The review page on 127.0.0.1 and the step model behind it. Ported from Python: same markup, same labels, same
 // events file. The page only reads the review; pipeline_step.ts writes it.
 import { existsSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -98,7 +98,7 @@ export function collect(work: string, rows: Record<string, string>) {
   }
   for (const num of unreported) {
     const log = join(work, num === "05" ? "05-draft.log" : `${LOGS[num]}.log`);
-    const item: Item = { st: "FAIL", name: "gate", detail: logTail(log), msg: `pipeline_status.sh báo ${rows[num]} cho bước này nhưng log không có dòng FAIL nào: gate có thể đã chạy hỏng` };
+    const item: Item = { st: "FAIL", name: "gate", detail: logTail(log), msg: `rv pipeline_status báo ${rows[num]} cho bước này nhưng log không có dòng FAIL nào: gate có thể đã chạy hỏng` };
     steps[num] = [...(steps[num] ?? []), item];
   }
   return steps;

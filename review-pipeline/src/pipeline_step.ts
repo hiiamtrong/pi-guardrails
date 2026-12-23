@@ -1,4 +1,4 @@
-// The step runner the /review-pr extension calls. Ported from pipeline_step.py: same subcommands, exit codes and events
+// `rv pipeline_step`, the step runner the /review-pr extension calls. Ported from Python: same subcommands, exit codes and events
 // file. The tools folder comes from the launcher as the first argument, because project overrides live there.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -128,7 +128,7 @@ async function locked<T>(work: string, body: () => Promise<T>): Promise<T> {
 
 function isUiProcess(pid: number) {
   const out = spawnSync("ps", ["-p", String(pid), "-o", "command="], { encoding: "utf8" }).stdout;
-  // Both names: a server started before the port still runs pipeline_ui.py and is the same UI.
+  // `.py` too: a project's own override, or a server started before the port, is the same UI.
   return /pipeline_ui\.(py|ts)/.test(out);
 }
 
@@ -210,7 +210,7 @@ function checkStep(step: string) {
 // Stops a step that would run on an older head than GitHub has now. Step 00 is how a review takes the new one.
 function headGuard(pr: string, step: string, work: string) {
   if (step === "00") return;
-  const r = spawnSync(join(tools, "check_head.sh"), [pr], { env: { ...process.env, WORK: work }, encoding: "utf8", timeout: 60_000 });
+  const r = spawnSync(join(tools, "rv"), ["check_head", pr], { env: { ...process.env, WORK: work }, encoding: "utf8", timeout: 60_000 });
   if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") return; // a gh that hangs says nothing about the head
   if (r.error) throw r.error;
   if (r.status === HEAD_MOVED) {
@@ -258,7 +258,7 @@ async function cmdNote(a: Args) {
 function recordInfra(pr: string, step: string, items: Item[]) {
   const head = readOr(join(workDir(pr), "head.sha"));
   for (const item of items) {
-    const broken = item.msg.startsWith("pipeline_status.sh báo"); // red row, no FAIL line: the last log line names the cause
+    const broken = item.msg.startsWith("rv pipeline_status báo"); // red row, no FAIL line: the last log line names the cause
     if (item.st !== "ABORT" && !broken && !item.msg.startsWith("gate của bước này không chạy")) continue;
     let message = item.st === "ABORT" ? `ABORT: ${item.msg}` : item.msg;
     if (broken && item.detail.length) message += `: ${item.detail.at(-1)}`;
@@ -281,7 +281,7 @@ async function cmdDone(a: Args): Promise<number> {
     return 0;
   }
   const only = a.step === "00" ? GATES[a.step] : `00 ${GATES[a.step]}`;
-  const r = spawnSync(join(tools, "pipeline_status.sh"), [a.pr], {
+  const r = spawnSync(join(tools, "rv"), ["pipeline_status", a.pr], {
     env: { ...process.env, ONLY: only, WORK: work, RV: repoRoot(), CALLER_RECORDS: "1" },
     encoding: "utf8",
     timeout: 900_000,
@@ -291,7 +291,7 @@ async function cmdDone(a: Args): Promise<number> {
   let items: Item[];
   if (![0, 1].includes(r.status ?? -1) || !Object.keys(rows).length) {
     const reason = r.stderr.trim().split("\n").at(-1) || "không rõ lý do";
-    items = [{ st: "ABORT", name: "", msg: `pipeline_status.sh dừng với exit ${r.status}: ${reason}`, detail: [] }];
+    items = [{ st: "ABORT", name: "", msg: `rv pipeline_status dừng với exit ${r.status}: ${reason}`, detail: [] }];
   } else {
     items = collect(work, rows)[a.step] ?? [{ st: "FAIL", name: "gate", msg: "gate của bước này không chạy, không có log", detail: [] }];
     if (a.step !== "00") {
@@ -346,7 +346,7 @@ const COMMANDS: Record<string, string[]> = { begin: ["pr"], start: ["pr", "step"
 
 function parseCli(argv: string[]): Args {
   const [cmd, ...rest] = argv;
-  if (!cmd || !Object.hasOwn(COMMANDS, cmd)) throw new Stop(`usage: pipeline_step.py {${Object.keys(COMMANDS).join(",")}} ...`, 2);
+  if (!cmd || !Object.hasOwn(COMMANDS, cmd)) throw new Stop(`usage: rv pipeline_step {${Object.keys(COMMANDS).join(",")}} ...`, 2);
   // parseArgs refuses a separate value that starts with "-", which argparse took: notes are often written as list items.
   const args = rest.reduce<string[]>((all, arg) => (all.at(-1) === "--msg" ? [...all.slice(0, -1), `--msg=${arg}`] : [...all, arg]), []);
   let parsed;
@@ -357,16 +357,16 @@ function parseCli(argv: string[]): Args {
       options: { msg: { type: "string" }, "no-open": { type: "boolean" }, restart: { type: "boolean" }, takeover: { type: "boolean" }, owner: { type: "string" } },
     });
   } catch (error) {
-    throw new Stop(`pipeline_step.py ${cmd}: ${(error as Error).message}`, 2);
+    throw new Stop(`rv pipeline_step ${cmd}: ${(error as Error).message}`, 2);
   }
   const { values, positionals } = parsed;
   const names = COMMANDS[cmd]!;
-  if (positionals.length !== names.length) throw new Stop(`pipeline_step.py ${cmd}: cần ${names.join(" ")}`, 2);
+  if (positionals.length !== names.length) throw new Stop(`rv pipeline_step ${cmd}: cần ${names.join(" ")}`, 2);
   if (cmd !== "begin" && (values["no-open"] || values.restart || values.takeover || values.owner !== undefined)) {
-    throw new Stop(`pipeline_step.py ${cmd}: flag này chỉ dùng với begin`, 2);
+    throw new Stop(`rv pipeline_step ${cmd}: flag này chỉ dùng với begin`, 2);
   }
   const owner = values.owner === undefined ? undefined : Number(values.owner);
-  if (owner !== undefined && !Number.isInteger(owner)) throw new Stop(`pipeline_step.py: --owner phải là số nguyên, không phải ${values.owner}`, 2);
+  if (owner !== undefined && !Number.isInteger(owner)) throw new Stop(`rv pipeline_step: --owner phải là số nguyên, không phải ${values.owner}`, 2);
   return {
     cmd,
     pr: positionals[0]!,

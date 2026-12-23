@@ -2,7 +2,6 @@ import json
 import os
 import pathlib
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -12,7 +11,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 def step(rv, *args, **env):
     full = dict(os.environ, RV=str(rv), HANDBOOK=str(rv / 'AGENTS.md'), REVIEWER='someone', REPO='o/r', WT_PREFIX='wt-', REVIEW_PIPELINE_HOME=str(rv), **env)
-    return subprocess.run([sys.executable, str(HERE / 'pipeline_step.py'), *args], env=full, capture_output=True, text=True, timeout=60)
+    return subprocess.run([str(HERE / 'rv'), 'pipeline_step', *args], env=full, capture_output=True, text=True, timeout=60)
 
 
 def events(rv, pr):
@@ -40,7 +39,7 @@ class PolicyTest(unittest.TestCase):
     def test_step_04_follows_the_draft_gate(self):
         off = step(self.rv, 'done', '78', '04', GATES='00 06')
         self.assertIn('không có gate máy', off.stdout)
-        # with 05 on, 04 goes the normal way and needs pipeline_status.sh, which stops here without a worktree
+        # with 05 on, 04 goes the normal way and needs rv pipeline_status, which stops here without a worktree
         on = step(self.rv, 'done', '79', '04', GATES='00 05')
         self.assertNotIn('không có gate máy', on.stdout)
 

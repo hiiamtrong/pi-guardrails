@@ -1,4 +1,7 @@
-// set_secrets.ts <agent-dir> [--refresh-credentials] [file]   What it does: agent/set-secrets.sh.
+// set_secrets.ts <agent-dir> [--refresh-credentials] [file], run as `rv set_secrets`. Fills
+// ~/.pi/agent/review-pipeline/agent-tokens.env from prompts and applies it to the cluster. Nothing is printed and nothing goes into shell
+// history: the values are read without echo. --refresh-credentials re-copies the Claude login after `claude` was used on this Mac again
+// (the access token expires and is renewed there).
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -65,7 +68,7 @@ export async function main([here, ...args]: string[]): Promise<number> {
   } finally {
     terminal.close();
   }
-  return statusOf(spawnSync(`${here}/rvctl.sh`, ["secrets"], { stdio: "inherit", env: { ...env, ...parseEnv(readFileSync(file, "utf8")) } }));
+  return statusOf(spawnSync(`${here}/../rv`, ["secrets"], { stdio: "inherit", env: { ...env, ...parseEnv(readFileSync(file, "utf8")) } }));
 }
 
 if (isMain(import.meta)) await mainAsync(main);

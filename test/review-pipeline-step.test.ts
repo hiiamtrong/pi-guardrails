@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { main, widgetLines } from "../review-pipeline/src/pipeline_step.ts";
 import { NAME, type Item } from "../review-pipeline/src/pipeline_ui.ts";
@@ -46,6 +46,7 @@ function checkout(t: TestContext) {
   const rv = mkdtempSync(join(tmpdir(), "step-rv-"));
   const tools = join(rv, "tools");
   mkdirSync(tools);
+  symlinkSync(resolve("review-pipeline/rv"), join(tools, "rv"));
   const saved = { RV: process.env.RV, GATES: process.env.GATES };
   process.env.RV = rv;
   delete process.env.GATES;
@@ -250,7 +251,7 @@ test("without RV the runner says who sets it", async (t) => {
 
 test("an unknown command prints the usage and a missing step names what is needed", async (t) => {
   const { tools } = checkout(t);
-  await assert.rejects(main([tools, "bogus", PR]), refused(2, /^usage: pipeline_step\.py \{begin,/));
+  await assert.rejects(main([tools, "bogus", PR]), refused(2, /^usage: rv pipeline_step \{begin,/));
   await assert.rejects(main([tools]), refused(2, /^usage:/));
   await assert.rejects(main([tools, "start", PR]), refused(2, /start: cần pr step/));
   await assert.rejects(main([tools, "begin", PR, "--nope"]), refused(2, /begin: Unknown option '--nope'/));

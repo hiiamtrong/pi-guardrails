@@ -243,8 +243,8 @@ test("missing settings and wrong arguments stop before GitHub is asked", async (
   assert.deepEqual(calls, []);
 });
 
-test("the review_board.py launcher reaches the board", (t) => {
-  const done = spawnSync("python3.12", [join(ENGINE, "review_board.py")], { cwd: tempDir(t), encoding: "utf8", env: { PATH: process.env.PATH } });
+test("rv review_board reaches the board", (t) => {
+  const done = spawnSync(join(ENGINE, "rv"), ["review_board"], { cwd: tempDir(t), encoding: "utf8", env: { PATH: process.env.PATH } });
   assert.equal(done.status, 1, done.stdout + done.stderr);
   assert.match(done.stderr, /thiếu REPO và REVIEWER/);
 });

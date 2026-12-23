@@ -34,7 +34,7 @@ function variables(node: Node): string[] {
 const TRIVIA = new Set(["comment", "line_continuation"]);
 const CONTROL: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 
-// The value goes into a TSV cell: a raw newline or tab would start a row or column that check_draft.py reads as real.
+// The value goes into a TSV cell: a raw newline or tab would start a row or column that check_draft reads as real.
 function oneLine(node: Node): string {
   if (node.type === "string")
     return node.text.replace(/[\t\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/g, (c) => CONTROL[c] ?? `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);

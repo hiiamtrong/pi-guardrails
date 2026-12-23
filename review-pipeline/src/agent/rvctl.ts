@@ -1,4 +1,8 @@
-// rvctl.ts <agent-dir> <verb> ...   The verbs are listed in agent/rvctl.sh.
+// rvctl.ts <agent-dir> <verb> ..., run as `rv <verb>`:
+//   rv sync | secrets | memory-diff | review <project> <PR> [model] | fetch <project> <PR> [--force] | draft | ask | post | status
+// Drives the review agent on the k3s node (namespace review-agent): starts reviews, brings their drafts back, and posts one on request.
+// Projects come from $REVIEW_PIPELINE_HOME/agent-projects.json (shape: agent/projects.example.json), kept beside the rules and out of the repo.
+// Plugboard is set up to call rv with these verbs.
 import { spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -12,14 +16,14 @@ const NS = "review-agent";
 const POD_HOME = "/Users/hiiamtrong";
 const MAX = 1024 * 1024 * 1024;
 const SECRETS = ["GH_TOKEN_THEO", "GH_TOKEN_HARVEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CREDENTIALS_B64", "OPENCODE_API_KEY", "NOTION_TOKEN"];
-const USAGE = "usage: rvctl.sh sync | secrets | memory-diff | review <project> <PR> [model] | fetch <project> <PR> [--force] | draft <url> | ask <url> <question> | post <url> --yes | status";
+const USAGE = "usage: rv sync | secrets | memory-diff | review <project> <PR> [model] | fetch <project> <PR> [--force] | draft <url> | ask <url> <question> | post <url> --yes | status";
 const SUMS = 'cd "$HOME/.pi/agent" && find memory -type f ! -name .DS_Store -print0 | xargs -0 shasum -a 256 | LC_ALL=C sort -k2';
 const URL_FORM = /^https:\/\/github\.com\/.*\/pull\//s;
 
 const isFile = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
 const hasContent = (path: string) => (statSync(path, { throwIfNoEntry: false })?.size ?? 0) > 0;
 const need = (value: string | undefined, name: string): string => {
-  if (!value) throw new Stop(`rvctl.sh: thiếu ${name}`, 1);
+  if (!value) throw new Stop(`rv: thiếu ${name}`, 1);
   return value;
 };
 
@@ -95,7 +99,7 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
       // The agent cannot reach docker or k3s ctr (no ssh, no host access), so a test image that kubelet's image GC dropped is put back from here.
       for (const image of (json(cfg)["k3s-images"] ?? []) as string[]) {
         const line = `k3s ctr images ls -q | grep -qx docker.io/library/${image} || { docker image inspect ${image} >/dev/null 2>&1 && docker save ${image} | k3s ctr images import - >/dev/null && echo "sync: nhập lại image ${image} vào k3s"; }`;
-        if (spawnSync("ssh", ssh(line), { stdio: "inherit" }).status !== 0) console.error(`sync: thiếu image ${image} trên node, build lại bằng review-pipeline/k3s/build_image.sh`);
+        if (spawnSync("ssh", ssh(line), { stdio: "inherit" }).status !== 0) console.error(`sync: thiếu image ${image} trên node, build lại bằng review-pipeline/rv build_image <profile> <checkout>`);
       }
       must("ssh", ssh(`cat > /tmp/agent-projects.json && kubectl -n ${NS} create configmap projects --from-file=projects.json=/tmp/agent-projects.json --dry-run=client -o yaml | kubectl apply -f - && rm /tmp/agent-projects.json`), { input: readFileSync(cfg) });
       return 0;
@@ -138,11 +142,11 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
       // Answers a question about that review with the draft and its evidence in front of the model.
       const { name, pr, rest } = target();
       const question = rest[0];
-      if (!question) throw new Stop('cần câu hỏi: rvctl.sh ask <url> "<câu hỏi>"', 2);
+      if (!question) throw new Stop('cần câu hỏi: rv ask <url> "<câu hỏi>"', 2);
       known(name);
       const dir = project(name, "dir");
       const local = `${dir}/reports/reviews/${pr}.md`;
-      if (!hasContent(local)) throw new Stop("chưa có bản nháp trên máy: chạy rvctl.sh draft <url> trước", 2);
+      if (!hasContent(local)) throw new Stop("chưa có bản nháp trên máy: chạy rv draft <url> trước", 2);
       // Same checkout, same rules, same model routing as a review: it answers as the reviewer that wrote that draft, not as a new session.
       const prompt = `You wrote the review draft ${local} for pull request #${pr}. Answer the question about it from that draft and the evidence in reports/reviews/evidence/${pr}/: short, concrete, cite file:line when you make a claim. Reply in Vietnamese.`;
       const done = spawnSync("pi", ["-p", "--model", env.MODEL || "router", "--append-system-prompt", prompt, question], {
@@ -156,8 +160,8 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
       numeric(pr);
       const dir = project(name, "dir");
       const draft = `${dir}/reports/reviews/${pr}.md`;
-      if (!isFile(draft)) throw new Stop(`chưa có bản nháp trên máy: chạy rvctl.sh fetch ${name} ${pr} trước`, 2);
-      if (!isFile(`${dir}/reports/reviews/tools/build_payload.py`)) throw new Stop(`chưa có tools trong ${dir}: chạy /review-pr ở đó một lần`, 2);
+      if (!isFile(draft)) throw new Stop(`chưa có bản nháp trên máy: chạy rv fetch ${name} ${pr} trước`, 2);
+      if (!isFile(`${dir}/reports/reviews/tools/rv`)) throw new Stop(`chưa có tools trong ${dir}: chạy /review-pr ở đó một lần`, 2);
       // One post per pull request at a time: a double click must not send two reviews before the first one shows up on GitHub.
       const LOCKS = "/tmp/rv/post";
       const postDir = env.POST_DIR || LOCKS;
@@ -203,7 +207,7 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
         // one count per page
         if (!lines(mine).every((count) => count === "0") || !mine) throw new Stop(`đã có review của ${reviewer} trên head này, không post trùng`, 2);
         const payload = `${postDir}/${pr}.review.json`;
-        const built = spawnSync("python3", ["reports/reviews/tools/build_payload.py", pr], { cwd: dir, env: inside, stdio: ["ignore", "ignore", "inherit"] });
+        const built = spawnSync(`${dir}/reports/reviews/tools/rv`, ["build_payload", pr], { cwd: dir, env: inside, stdio: ["ignore", "ignore", "inherit"] });
         if (built.status !== 0) throw new Stop("", 2);
         // What is shown and checked comes from the file that gets sent, not from a second reading of the draft.
         const review = JSON.parse(readFileSync(payload, "utf8")) as { commit_id?: string; event?: string };
@@ -215,7 +219,7 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
         const seen = isFile(preview) ? readFileSync(preview, "utf8") : "";
         if (args.includes("--yes") && seen.startsWith(`${head} `) && seen !== `${head} ${hash}`) throw new Stop("payload khác bản đã xem ở dry-run: chạy lại post không có --yes để xem rồi mới gửi", 2);
         writeFileSync(`${postDir}/${pr}.approved.sha256`, `${hash}  ${payload}\n`);
-        writeFileSync(`${postDir}/${pr}.seen`, must("python3.12", ["reports/reviews/tools/seen_from_table.py", draft], { cwd: dir, env: inside, stdio: ["ignore", "pipe", "inherit"] }).stdout);
+        writeFileSync(`${postDir}/${pr}.seen`, must(`${dir}/reports/reviews/tools/rv`, ["seen_from_table", draft], { cwd: dir, env: inside, stdio: ["ignore", "pipe", "inherit"] }).stdout);
         // --yes can sit in any position: the Plugboard button sends it right after the URL, a shell user after the PR number.
         if (!args.includes("--yes")) {
           writeFileSync(preview, `${head} ${hash}`);
@@ -229,7 +233,7 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
         mkdirSync(`${dir}/reports/reviews/evidence/${pr}`, { recursive: true });
         const marker = `posted ${new Date().toISOString().replace(/\.\d+Z$/, "Z")} event=${event} review=${id} head=${head}\n`;
         writeFileSync(`${dir}/reports/reviews/evidence/${pr}/post.txt`, marker);
-        // agent_state.sh reads the pod: without this line the badge would keep saying "draft" after a post made here.
+        // rv agent_state reads the pod: without this line the badge would keep saying "draft" after a post made here.
         const marked = spawnSync("ssh", files(["sh", "-c", `mkdir -p '${dir}/reports/reviews/evidence/${pr}' && cat > '${dir}/reports/reviews/evidence/${pr}/post.txt'`]), { input: marker, stdio: ["pipe", "inherit", "inherit"] });
         if (marked.status !== 0) console.error("post: không ghi được dấu post lên cluster, badge sẽ còn 'draft'");
         console.log(`post: ${repo}#${pr} ${event} review=${id || "?"}`);

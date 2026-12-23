@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -11,6 +12,8 @@ process.env.SWAG_REVIEW_PYTHON = "python3";
 
 const { parsePrLink, parseBegin, readPipelineEnv, activeFor, STEP_MS, repoOf, splitFlags, findRoot, handbookOf, assembleTools, claimProjectRules, renderTimes, readPolicy, ruleRoots, projectRulesDir, readWidget, kickoff, withIdleWarning, IDLE_MS, STALE_TOOLS_MS, POLL_MS, default: reviewPipeline } =
   await import(`../extensions/review-pipeline.ts?test=${Date.now()}`);
+
+const RV_LAUNCHER = fileURLToPath(new URL("../review-pipeline/rv", import.meta.url));
 
 const STUB = `import json, os, pathlib, sys, time
 cmd, pr = sys.argv[1], sys.argv[2]
@@ -74,6 +77,7 @@ function repo(
   if (projectRules) mkdirSync(join(projectRulesDir(root), "steps"), { recursive: true });
   const engine = mkdtempSync(join(tmpdir(), "review-engine-"));
   writeFileSync(join(engine, "pipeline_step.py"), STUB);
+  symlinkSync(RV_LAUNCHER, join(engine, "rv"));
   process.env.REVIEW_PIPELINE_ENGINE = engine;
   return { root, work: `${engine}-work`, engine, globalRules };
 }
@@ -286,14 +290,14 @@ test("assembleTools writes the environment next to the tools, quoted for sh, and
   const loaded = execFileSync("sh", ["-c", `. "${file}"; printf '%s|%s' "$REVIEWER" "$GATES"`], { encoding: "utf8" });
   assert.equal(loaded, "it's-me|00 02");
   const run = (script: string, ...args: string[]) =>
-    spawnSync("bash", [join(f.root, "reports", "reviews", "tools", script), ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME } }); // the gates write the error ledger
+    spawnSync("sh", [join(f.root, "reports", "reviews", "tools", "rv"), script, ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME } }); // the gates write the error ledger
   // The fake reviewer has no token, so each script stops at its first gh call; what matters is that it got that far.
-  for (const script of ["gate_intake.sh", "pipeline_status.sh", "after_post.sh", "comments_seen.sh"]) {
+  for (const script of ["gate_intake", "pipeline_status", "after_post", "comments_seen"]) {
     const out = run(script, "1", "draft.md");
     assert.doesNotMatch(out.stdout + out.stderr, /set RV|set REPO|set REVIEWER|set HANDBOOK|unbound variable/, script);
   }
-  assert.match(run("gate_intake.sh", "1").stdout, /INTAKE: ABORT/);
-  const named = spawnSync("bash", [join(real, "gate_intake.sh"), "1"], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+  assert.match(run("gate_intake", "1").stdout, /INTAKE: ABORT/);
+  const named = spawnSync("sh", [join(real, "rv"), "gate_intake", "1"], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME } });
   assert.match(named.stderr, /set RV/);
 });
 
@@ -1009,7 +1013,7 @@ test("/review-pr reports the failure when the Python binary does not exist", asy
   }
   assert.equal(sent.length, 0);
   assert.equal(notes.length, 1);
-  assert.match(notes[0], /Không bật được UI: .*ENOENT/);
+  assert.match(notes[0], /Không bật được UI: .*python-does-not-exist: not found/);
 });
 
 test("/review-pr still starts when begin prints a warning on stderr after its JSON", async () => {
@@ -1171,8 +1175,8 @@ test("run_tests_rc.sh refuses an argument with spaces instead of letting sh spli
   process.env.REVIEW_PIPELINE_ENGINE = real;
   const env = { REPO: "o/r", RV: f.root, HANDBOOK: join(f.root, "AGENTS.local.md"), REVIEWER: "me", WT_PREFIX: "wt-" };
   assert.equal(assembleTools(f.root, [], env), undefined);
-  const script = join(f.root, "reports", "reviews", "tools", "run_tests_rc.sh");
-  const run = (...args: string[]) => spawnSync("bash", [script, "1", ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME } });
+  const script = join(f.root, "reports", "reviews", "tools", "rv");
+  const run = (...args: string[]) => spawnSync("sh", [script, "run_tests_rc", "1", ...args], { cwd: f.root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME } });
   const refused = run("-k", "case1 or case2");
   assert.equal(refused.status, 2);
   assert.match(refused.stderr, /argument with spaces \(case1 or case2\)/);
@@ -1186,12 +1190,12 @@ test("run_tests_rc.sh records a ledger entry when no pytest rc came back, and st
   const tools = join(rv, "reports", "reviews", "tools");
   mkdirSync(tools, { recursive: true });
   writeFileSync(join(tools, "run_pr_tests.sh"), "#!/bin/sh\necho 'nothing useful came back'\nexit 0\n", { mode: 0o755 });
+  symlinkSync(RV_LAUNCHER, join(tools, "rv"));
   writeFileSync(join(rv, "HANDBOOK.md"), "handbook\n");
   const argv = join(rv, "argv.txt");
   const stub = join(rv, "rv-stub");
   writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' "$@" > ${argv}\n`, { mode: 0o755 });
-  const engine = join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline");
-  const result = spawnSync("bash", [join(engine, "run_tests_rc.sh"), "20152", "tests/x.py"], {
+  const result = spawnSync("sh", [join(tools, "rv"), "run_tests_rc", "20152", "tests/x.py"], {
     encoding: "utf8",
     env: { PATH: process.env.PATH, HOME: process.env.HOME, RV: rv, HANDBOOK: join(rv, "HANDBOOK.md"), RV_BIN: stub },
   });
@@ -1208,7 +1212,7 @@ test("run_pr_tests.sh records its ABORT when it does not know where to run the t
   process.env.REVIEW_PIPELINE_ENGINE = join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline");
   assert.equal(assembleTools(f.root, [], { RV: f.root }), undefined);
   const worktree = mkdtempSync(join(tmpdir(), "wt-"));
-  const result = spawnSync("sh", [join(f.root, "reports", "reviews", "tools", "run_pr_tests.sh"), worktree, "tests/x.py"], {
+  const result = spawnSync("sh", [join(f.root, "reports", "reviews", "tools", "rv"), "run_pr_tests", worktree, "tests/x.py"], {
     encoding: "utf8",
     env: { PATH: process.env.PATH, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME!, REPO: "swaglive/swag-server" },
   });
@@ -1220,8 +1224,7 @@ test("run_pr_tests.sh records its ABORT when it does not know where to run the t
   assert.equal(row.pr, undefined);
 });
 
-// One incident is one ledger row: the layer that failed records it, the wrappers above it stay silent.
-const engineFile = (name: string) => join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline", name);
+// One incident is one ledger row: the layer that failed records it, the commands above it stay silent.
 
 test("run_tests_rc.sh does not record a second row when run_pr_tests.sh already gave up and recorded it", () => {
   for (const status of [1, 2, 123, 124, 125]) {
@@ -1231,12 +1234,13 @@ test("run_tests_rc.sh does not record a second row when run_pr_tests.sh already 
     // 123-125 are recorded by every runner; on 1 and 2 only the marker says so.
     const marker = status < 123 ? 'echo "ledger: recorded"\n' : "";
     writeFileSync(join(tools, "run_pr_tests.sh"), `#!/bin/sh\n${marker}exit ${status}\n`, { mode: 0o755 });
+    symlinkSync(RV_LAUNCHER, join(tools, "rv"));
     writeFileSync(join(rv, "HANDBOOK.md"), "handbook\n");
     const calls = join(rv, "calls.txt");
     writeFileSync(join(rv, "rv-stub"), `#!/bin/sh\necho "$@" >> ${calls}\n`, { mode: 0o755 });
     // `sleep` is stubbed away: status 125 is retried after 5 s.
     writeFileSync(join(rv, "sleep"), "#!/bin/sh\n", { mode: 0o755 });
-    const result = spawnSync("bash", [engineFile("run_tests_rc.sh"), "7", "tests/x.py"], {
+    const result = spawnSync("sh", [join(tools, "rv"), "run_tests_rc", "7", "tests/x.py"], {
       encoding: "utf8",
       env: { PATH: `${rv}:${process.env.PATH}`, HOME: process.env.HOME, RV: rv, HANDBOOK: join(rv, "HANDBOOK.md"), RV_BIN: join(rv, "rv-stub") },
     });
@@ -1248,13 +1252,13 @@ test("run_tests_rc.sh does not record a second row when run_pr_tests.sh already 
 test("run_pr_tests.sh reads the PR number from the head and the side worktree names, and from nothing else", () => {
   const rv = mkdtempSync(join(tmpdir(), "rv-prn-"));
   const tools = join(rv, "reports", "reviews", "tools");
-  mkdirSync(join(tools, "k3s"), { recursive: true });
-  symlinkSync(engineFile("run_pr_tests.sh"), join(tools, "run_pr_tests.sh"));
-  writeFileSync(join(tools, "k3s", "rv_k3s.sh"), `#!/bin/sh\necho "R0::pytest_rc=$3"\n`, { mode: 0o755 });
+  mkdirSync(tools, { recursive: true });
+  symlinkSync(RV_LAUNCHER, join(tools, "rv"));
+  writeFileSync(join(tools, "k3s.sh"), `#!/bin/sh\necho "R0::pytest_rc=$3"\n`, { mode: 0o755 });
   for (const [name, pr] of [["swag-pr-19372", "19372"], ["swag-pr-19372-main", "19372"], ["swag-pr-19372-trial2", "19372"], ["develop-2", "0"]]) {
     const wt = join(rv, ".worktrees", name);
     mkdirSync(wt, { recursive: true });
-    const result = spawnSync("sh", [join(tools, "run_pr_tests.sh"), `${wt}/`, "tests/x.py"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, K3S_SSH: "root@node", RV_BIN: "true" } });
+    const result = spawnSync("sh", [join(tools, "rv"), "run_pr_tests", `${wt}/`, "tests/x.py"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, K3S_SSH: "root@node", RV_BIN: "true" } });
     assert.equal(result.stdout.trim(), `R0::pytest_rc=${pr}`, `${name}: ${result.stderr}`);
   }
 });
@@ -1262,12 +1266,12 @@ test("run_pr_tests.sh reads the PR number from the head and the side worktree na
 test("run_pr_tests.sh records a k3s failure once, with the checkout for the per-PR copy, and silences rv_k3s.sh", () => {
   const rv = mkdtempSync(join(tmpdir(), "rv-k3s-once-"));
   const tools = join(rv, "reports", "reviews", "tools");
-  mkdirSync(join(tools, "k3s"), { recursive: true });
-  symlinkSync(engineFile("run_pr_tests.sh"), join(tools, "run_pr_tests.sh"));
-  writeFileSync(join(tools, "k3s", "rv_k3s.sh"), `#!/bin/sh\n"$RV_BIN" record --component k3s\nexit 124\n`, { mode: 0o755 });
+  mkdirSync(tools, { recursive: true });
+  symlinkSync(RV_LAUNCHER, join(tools, "rv"));
+  writeFileSync(join(tools, "k3s.sh"), `#!/bin/sh\n"$RV_BIN" record --component k3s\nexit 124\n`, { mode: 0o755 });
   const calls = join(rv, "calls.txt");
   writeFileSync(join(rv, "rv-stub"), `#!/bin/sh\necho "$RV $@" >> ${calls}\n`, { mode: 0o755 });
-  const result = spawnSync("sh", [join(tools, "run_pr_tests.sh"), rv, "tests/x.py"], {
+  const result = spawnSync("sh", [join(tools, "rv"), "run_pr_tests", rv, "tests/x.py"], {
     encoding: "utf8",
     env: { PATH: process.env.PATH, HOME: process.env.HOME, K3S_SSH: "root@node", RV_BIN: join(rv, "rv-stub") },
   });
@@ -1325,11 +1329,11 @@ function testRunner() {
     { mode: 0o755 },
   );
   const wt = mkdtempSync(join(tmpdir(), "wt-"));
-  const script = join(f.root, "reports", "reviews", "tools", "run_pr_tests.sh");
+  const script = join(f.root, "reports", "reviews", "tools", "rv");
   const lock = join(f.root, "reports", "reviews", ".tests.lock");
   const run = (extraEnv: Record<string, string> = {}, cwd = f.root, path = script) =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn("sh", [path, wt, "tests/x.py"], { cwd, env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME, REVIEW_ENV: "local", ...extraEnv } });
+      const child = spawn("sh", [path, "run_pr_tests", wt, "tests/x.py"], { cwd, env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME, REVIEW_ENV: "local", ...extraEnv } });
       let stdout = "";
       let stderr = "";
       child.stdout.on("data", (d) => (stdout += d));
@@ -1435,7 +1439,7 @@ test("run_pr_tests.sh refuses a checkout without compose.yaml before it touches 
 
 test("run_pr_tests.sh finds compose.review.yaml when called by a relative path from a subdirectory of the checkout", async () => {
   const { run, root, argv } = testRunner();
-  assert.equal((await run({}, join(root, "reports", "reviews"), join("tools", "run_pr_tests.sh"))).code, 0);
+  assert.equal((await run({}, join(root, "reports", "reviews"), join("tools", "rv"))).code, 0);
   // pwd inside the script gives the physical path when the shell inherits a cwd, and /var/folders is a link on macOS; tools/ itself is a link, so only root is resolved
   assert.ok(readFileSync(argv, "utf8").includes(` -f ${join(realpathSync(root), "reports", "reviews", "tools", "compose.review.yaml")} `));
 });
@@ -1475,7 +1479,7 @@ test("run_pr_tests.sh takes over a lock whose pid now belongs to an unrelated pr
 
 test("run_pr_tests.sh gives up with a clear message when a real test run holds the lock too long", async () => {
   const { run, lock, log } = testRunner();
-  const holder = spawn("sh", ["-c", "sleep 30; true # run_pr_tests.sh"]);
+  const holder = spawn("sh", ["-c", "sleep 30; true # run_pr_tests"]);
   try {
     symlinkSync(String(holder.pid), lock);
     const result = await run({ TESTS_LOCK_WAIT: "2" });
@@ -1490,7 +1494,7 @@ test("run_pr_tests.sh gives up with a clear message when a real test run holds t
 
 test("run_pr_tests.sh does not count the time spent waiting for the lock against the run", async () => {
   const { run, lock, log } = testRunner();
-  const holder = spawn("sh", ["-c", "sleep 3; true # run_pr_tests.sh"]);
+  const holder = spawn("sh", ["-c", "sleep 3; true # run_pr_tests"]);
   try {
     symlinkSync(String(holder.pid), lock);
     const result = await run({ TESTS_RUN_TIMEOUT: "2" });
@@ -1550,7 +1554,7 @@ esac
   const gate = (author: string, pattern?: string, base?: { branch?: string; pr: string }) => {
     const env = { REPO: "o/r", RV: f.root, HANDBOOK: join(f.root, "AGENTS.local.md"), REVIEWER: "me", WT_PREFIX: "wt-", ...(pattern ? { AUTHOR_PATTERN: pattern } : {}), ...(base?.branch ? { BASE_BRANCH: base.branch } : {}) };
     assert.equal(assembleTools(f.root, [], env), undefined);
-    return spawnSync("bash", [join(f.root, "reports", "reviews", "tools", "gate_intake.sh"), "1"], {
+    return spawnSync("sh", [join(f.root, "reports", "reviews", "tools", "rv"), "gate_intake", "1"], {
       cwd: f.root, encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME, FAKE_AUTHOR: author, ...(base ? { FAKE_BASE: base.pr } : {}) },
     }).stdout;
   };
@@ -1711,7 +1715,7 @@ function k3sNode(states: string[], name = "wt") {
   const engine = join(dirname(new URL(import.meta.url).pathname), "..", "review-pipeline");
   const run = (extraEnv: Record<string, string> = {}, pr = "19372", command = "echo hi") =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn("bash", [join(engine, "k3s", "rv_k3s.sh"), "run", "swag-server", pr, wt, command], {
+      const child = spawn("sh", [join(engine, "rv"), "k3s", "run", "swag-server", pr, wt, command], {
         env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: dir, NODE_DIR: dir, K3S_SSH: "root@node", REPO: "o/swag-server", RV_POLL: "1", REVIEW_PIPELINE_HOME: dir, ...extraEnv },
       });
       let stdout = "";
@@ -2142,13 +2146,13 @@ test("run_pr_tests.sh with a k3s host runs on the node, filters the pod's output
   const f = repo();
   process.env.REVIEW_PIPELINE_ENGINE = node.engine;
   assert.equal(assembleTools(f.root, [], { REPO: "o/swag-server", RV: f.root, HANDBOOK: join(f.root, "AGENTS.local.md"), REVIEWER: "me", WT_PREFIX: "wt-", K3S_SSH: "root@node" }), undefined);
-  const script = join(f.root, "reports", "reviews", "tools", "run_pr_tests.sh");
+  const script = join(f.root, "reports", "reviews", "tools", "rv");
   const wt = join(mkdtempSync(join(tmpdir(), "wts-")), "swag-pr-19372");
   mkdirSync(wt, { recursive: true });
   writeFileSync(join(wt, "marker.txt"), "pr head");
   const go = (extraEnv: Record<string, string> = {}) =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn("sh", [script, wt, "tests/x.py", "; echo R0::pytest_rc=$?"], {
+      const child = spawn("sh", [script, "run_pr_tests", wt, "tests/x.py", "; echo R0::pytest_rc=$?"], {
         cwd: f.root,
         env: { PATH: `${node.dir}:${process.env.PATH}`, HOME: process.env.HOME, REVIEW_PIPELINE_HOME: process.env.REVIEW_PIPELINE_HOME, NODE_DIR: node.dir, RV_POLL: "1", ...extraEnv },
       });

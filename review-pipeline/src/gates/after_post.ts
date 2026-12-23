@@ -18,10 +18,10 @@ main(([tools, pr, draft]) => {
   let code = 0;
   try {
     const seen = join(temp, "seen");
-    const table = run("python3.12", [`${tools}/seen_from_table.py`, draft!], "ignore");
+    const table = run(`${tools}/rv`, ["seen_from_table", draft!], "ignore");
     writeFileSync(seen, `${table.out}\n`);
-    if (table.code !== 0) console.log("AFTER: WARN   bảng Comment đã có chưa hợp lệ (chạy gate_comments.sh để xem)");
-    const unseen = run(`${rv}/reports/reviews/tools/comments_seen.sh`, [pr!, "--unseen", seen]);
+    if (table.code !== 0) console.log("AFTER: WARN   bảng Comment đã có chưa hợp lệ (chạy rv gate_comments để xem)");
+    const unseen = run(`${rv}/reports/reviews/tools/rv`, ["comments_seen", pr!, "--unseen", seen]);
     if (unseen.code === 0) console.log("AFTER: PASS   không có comment mới ngoài bảng");
     else {
       console.log(`AFTER: FAIL   có comment chưa đọc (rc=${unseen.code}):\n${indent(lines(unseen.out))}`);

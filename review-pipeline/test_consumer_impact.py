@@ -65,7 +65,7 @@ class ConsumerImpact(unittest.TestCase):
         expected = self.base / 'expected.tsv'
         expected.write_text('NONE\n')
         root = self.base.parent.parent
-        cmd = [sys.executable, str(HERE / 'check_draft.py'), str(draft), *(['--step', '04'] if step04 else []),
+        cmd = [str(HERE / 'rv'), 'check_draft', str(draft), *(['--step', '04'] if step04 else []),
                '--triggers', str(triggers), '--expected', str(expected), '--wt', str(wt), '--rv', str(root),
                '--evid-root', str(root), *(['--pr', pr] if pr else [])]
         return subprocess.run(cmd, capture_output=True, text=True)
@@ -204,12 +204,12 @@ class ConsumerImpact(unittest.TestCase):
         overlay = pathlib.Path(self.tmp.name) / 'tools'
         overlay.mkdir(parents=True)
         for item in HERE.iterdir():
-            if item.is_file() and item.name not in ('consumer_impact.py', 'consumer-impact.md'):
+            if item.is_file() and item.name != 'consumer-impact.md':
                 (overlay / item.name).symlink_to(item)
         rv = pathlib.Path(self.tmp.name) / 'rv'
         rv.mkdir()
         env = {'PATH': f'{pathlib.Path(sys.executable).parent}:{NODE_DIR}:/usr/bin:/bin', 'RV': str(rv), 'PYTHONDONTWRITEBYTECODE': '1'}
-        done = subprocess.run([sys.executable, '-I', str(overlay / 'pipeline_step.py'), 'start', '1', '02'],
+        done = subprocess.run([str(overlay / 'rv'), 'pipeline_step', 'start', '1', '02'],
                               env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn('Consumer impact', done.stdout)
@@ -290,14 +290,13 @@ class ConsumerImpact(unittest.TestCase):
         self.data['producer_head'] = head
         self.save()
         listing = self.base / 'changed.txt'
-        script = HERE / 'consumer_impact.py'
         listing.write_text('feeds.py\n')
-        done = subprocess.run([sys.executable, str(script), str(self.path), '--head', head, '--wt', str(wt), '--changed', str(listing)],
+        done = subprocess.run([str(HERE / 'rv'), 'consumer_impact', str(self.path), '--head', head, '--wt', str(wt), '--changed', str(listing)],
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 1, done.stdout)
         self.assertIn('file the PR changes', done.stdout)
         listing.write_text('README.md\n')
-        done = subprocess.run([sys.executable, str(script), str(self.path), '--head', head, '--wt', str(wt), '--changed', str(listing)],
+        done = subprocess.run([str(HERE / 'rv'), 'consumer_impact', str(self.path), '--head', head, '--wt', str(wt), '--changed', str(listing)],
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout)
 
@@ -313,7 +312,7 @@ class ConsumerImpact(unittest.TestCase):
         (self.base / 'triggers.tsv').write_text('CONSUMER_CONTRACT\tapp.py:1\t-\tLink\n')
         (self.base / 'expected.tsv').write_text('NONE\n')
         root = self.base.parent.parent
-        cmd = [sys.executable, str(HERE / 'check_draft.py'), str(draft), '--step', '04', '--triggers', str(self.base / 'triggers.tsv'),
+        cmd = [str(HERE / 'rv'), 'check_draft', str(draft), '--step', '04', '--triggers', str(self.base / 'triggers.tsv'),
                '--expected', str(self.base / 'expected.tsv'), '--wt', str(wt), '--rv', str(root), '--evid-root', str(root), '--pr', '20103']
         done = subprocess.run(cmd + ['--changed', str(self.base / 'changed.txt')], capture_output=True, text=True)
         self.assertEqual(done.returncode, 1, done.stdout)
@@ -358,13 +357,12 @@ class ConsumerImpact(unittest.TestCase):
                          ['the manifest and the PR evidence folder must not be symlinks'])
 
     def test_cli_exit_codes_and_required_missing_manifest(self):
-        script = HERE / 'consumer_impact.py'
-        done = subprocess.run([sys.executable, str(script), str(self.path), '--head', HEAD, '--required'],
+        done = subprocess.run([str(HERE / 'rv'), 'consumer_impact', str(self.path), '--head', HEAD, '--required'],
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('CONSUMER: PASS', done.stdout)
         self.path.unlink()
-        done = subprocess.run([sys.executable, str(script), str(self.path), '--head', HEAD, '--required'],
+        done = subprocess.run([str(HERE / 'rv'), 'consumer_impact', str(self.path), '--head', HEAD, '--required'],
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 1)
         self.assertIn('CONSUMER: FAIL', done.stdout)

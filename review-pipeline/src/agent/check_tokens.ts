@@ -1,4 +1,6 @@
-// check_tokens.ts <agent-dir> [file]   What it does: agent/check-tokens.sh.
+// check_tokens.ts <agent-dir> [file], run as `rv check_tokens`. What each token can do, without printing any of them: the login it
+// resolves to, its scopes, and one read of a private repo. Reads the tokens file (default ~/.pi/agent/review-pipeline/agent-tokens.env),
+// or the repo .env where the keys are still called THEO_GIT_TOKEN / HARVEY_GIT_TOKEN.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { parseEnv } from "node:util";
@@ -10,7 +12,7 @@ const PRIVATE_REPOS = [["GH_TOKEN_THEO", "swaglive/swag-server"], ["GH_TOKEN_HAR
 export async function main([here, named]: string[]): Promise<number> {
   let file = named || `${process.env.HOME}/.pi/agent/review-pipeline/agent-tokens.env`;
   if (!existsSync(file)) file = `${here}/../../.env`;
-  if (!existsSync(file)) throw new Stop("không có file token: chạy set-secrets.sh trước", 2);
+  if (!existsSync(file)) throw new Stop("không có file token: chạy rv set_secrets trước", 2);
   // THEO_GIT_TOKEN is the same value under an older name.
   const text = readFileSync(file, "utf8").replace(/^THEO_GIT_TOKEN=/gm, "GH_TOKEN_THEO=").replace(/^HARVEY_GIT_TOKEN=/gm, "GH_TOKEN_HARVEY=");
   const env: NodeJS.ProcessEnv = { ...process.env, ...parseEnv(text) };

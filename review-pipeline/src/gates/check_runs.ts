@@ -1,5 +1,5 @@
 // check_runs [--head SHA] [--changed FILE] <log>...: each "== ... ==" block of an evidence log must prove the run happened before anyone reads it.
-// run_pr_tests.sh drops pytest's exit code (replay/rc-loss.txt), so a block without pytest_rc= cannot tell "nothing failed" from "nothing ran".
+// rv run_pr_tests drops pytest's exit code (replay/rc-loss.txt), so a block without pytest_rc= cannot tell "nothing failed" from "nothing ran".
 import { basename } from "node:path";
 import { readText, repr } from "./python.ts";
 
@@ -58,7 +58,7 @@ function main(args: string[]): number {
     if (body.includes("VOID")) say("FAIL", where, `${name}: có VOID`);
     else if (!SUMMARY.test(body) && !body.includes("RV::")) say("FAIL", where, `${name}: không có dòng tổng kết pytest hay dòng RV:: của probe`);
     const rc = [...body.matchAll(/pytest_rc=([\p{L}\p{N}_]+)/gu)].map((match) => match[1]!);
-    if (!rc.length) say("FAIL", where, `${name}: không ghi pytest_rc (chạy bằng run_tests_rc.sh)`);
+    if (!rc.length) say("FAIL", where, `${name}: không ghi pytest_rc (chạy bằng rv run_tests_rc)`);
     else if (rc.some((code) => code !== "0" && code !== "1")) say("FAIL", where, `${name}: pytest_rc=[${rc.map(repr).join(", ")}] (2 ngắt, 3 lỗi nội bộ, 4 sai tham số, 5 không có test)`);
     else say("PASS", where, `${name}: rc=[${rc.map(repr).join(", ")}]`);
   }

@@ -281,7 +281,7 @@ class SentryGate(unittest.TestCase):
         expected.write_text('NONE\n')
         draft = self.root / 'draft.md'
         draft.write_text(f'Planned event: `APPROVE`\nReviewed head: `{head}`\n')
-        cmd = [sys.executable, str(HERE / 'check_draft.py'), str(draft), '--triggers', str(triggers), '--expected', str(expected),
+        cmd = [str(HERE / 'rv'), 'check_draft', str(draft), '--triggers', str(triggers), '--expected', str(expected),
                '--wt', str(wt), '--rv', str(self.root), '--evid-root', str(self.root), '--pr', '1']
         result = subprocess.run(cmd, capture_output=True, text=True, env=env)
         self.assertIn('FAIL   sentry', result.stdout)
@@ -360,7 +360,7 @@ class DraftGate(unittest.TestCase):
         exp.write_text('NONE\n')
         draft = pathlib.Path(self.tmp.name) / 'draft.md'
         draft.write_text(draft_text)
-        return subprocess.run([sys.executable, str(HERE / 'check_draft.py'), str(draft), '--step', '04', '--triggers', str(tsvf), '--expected', str(exp),
+        return subprocess.run([str(HERE / 'rv'), 'check_draft', str(draft), '--step', '04', '--triggers', str(tsvf), '--expected', str(exp),
                                '--wt', str(self.wt), '--rv', str(self.root.parent), '--evid-root', str(self.root)], capture_output=True, text=True)
 
     TABLE = ('## Dữ liệu bị xoá hoặc drop\n\n| điểm xoá | kịch bản | PR head trước → sau | develop trước → sau | lệnh xoá ở nguồn | nguồn thật | body nói | bằng chứng |\n'

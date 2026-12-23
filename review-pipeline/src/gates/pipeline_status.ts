@@ -1,9 +1,9 @@
 // pipeline_status <tools dir> <PR>: runs every gate and prints one row per gate.
-// #19233 went out with build_payload.py's WARNING path unread and no table to look at; every gate here exits non-zero
+// #19233 went out with rv build_payload's WARNING path unread and no table to look at; every gate here exits non-zero
 // so a skipped step shows as FAIL instead of depending on the agent remembering it.
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, writeFileSync, writeSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { byBytes, lines, main, need, needReview, pinReviewer, run, scanner, Stop } from "./shell.ts";
 
 const readLines = (path: string) => (existsSync(path) ? lines(readFileSync(path, "utf8")) : []);
@@ -45,7 +45,7 @@ main(([toolsDir, pr]) => {
     // A gate never changes the environment: it names the commands and stops.
     const message = `ABORT: worktree ${wt} chưa có. Tạo bằng: git -C ${rv} fetch origin +pull/${pr}/head:refs/remotes/pr/${pr} && git -C ${rv} worktree add ${wt} refs/remotes/pr/${pr}`;
     console.error(message);
-    if (!env.CALLER_RECORDS) ledger(["--step", "00", "--exit", "2", "--message", message]); // pipeline_step.py records the ABORT itself
+    if (!env.CALLER_RECORDS) ledger(["--step", "00", "--exit", "2", "--message", message]); // pipeline_step records the ABORT itself
     return 2;
   }
   const must = (command: string, args: string[]) => {
@@ -76,11 +76,12 @@ main(([toolsDir, pr]) => {
     rows.push(`${step.padEnd(3)} ${name.padEnd(11)} ${status.padEnd(5)} rc=${rc} FAIL=${String(count("FAIL")).padEnd(2)} MANUAL=${count("MANUAL")}`);
     if (status !== "PASS") console.log([`---- ${step} ${name}`, ...found.filter((line) => /FAIL|ABORT|WARN|^  /.test(line)).slice(0, 14)].join("\n"));
   };
-  const script = (name: string, ...args: string[]) => (log: number) => spawn(log, `${tools}/${name}`, args);
-  const python = (log: number, name: string, args: string[]) => spawn(log, "python3.12", [`${tools}/${name}`, ...args]);
+  const tool = (log: number, ...args: string[]) => spawn(log, `${tools}/rv`, args);
+  const python = (log: number, name: string, args: string[]) => spawn(log, "python3.12", [`${tools}/${name}`, ...args]); // a project's DRAFT_CHECK
+  const script = (...args: string[]) => (log: number) => tool(log, ...args);
 
-  gate("00", "intake", script("gate_intake.sh", pr!, wt));
-  gate("01", "comments", script("gate_comments.sh", pr!, draft, asOf));
+  gate("00", "intake", script("gate_intake", pr!, wt));
+  gate("01", "comments", script("gate_comments", pr!, draft, asOf));
   if (toFile(`${work}/description.txt`, "gh", ["api", `repos/${repo}/pulls/${pr}`, "--jq", ".body"]) !== 0) return 2;
 
   const triggers = `${work}/triggers.tsv`;
@@ -98,26 +99,23 @@ main(([toolsDir, pr]) => {
     writeFileSync(triggers, "");
     writeFileSync(expected, "");
   }
-  // quotepath=false: git otherwise writes "t\303\255nh.py" for a non-ASCII name, which matches no cited path and hides the extension from check_runs.py
+  // quotepath=false: git otherwise writes "t\303\255nh.py" for a non-ASCII name, which matches no cited path and hides the extension from check_runs
   if (toFile(changed, "git", ["-C", wt, "-c", "core.quotepath=false", "diff", "--name-only", base, head]) !== 0) return 2;
 
   gate("02", "impact-map", (log) => {
-    const map = python(log, "check_impact.py", [`${evid}/impact-map.txt`, "--head", head, "--base", base, "--sections", env.IMPACT_SECTIONS || "8"]);
+    const map = tool(log, "check_impact", `${evid}/impact-map.txt`, "--head", head, "--base", base, "--sections", env.IMPACT_SECTIONS || "8");
     if (map !== 0) return map;
-    // A tools folder built before this script was installed has no consumer_impact.py link: fall back to the engine's, never skip the check.
-    const own = `${tools}/consumer_impact.py`;
     const required = readLines(triggers).some((line) => line.split("\t")[0] === "CONSUMER_CONTRACT");
-    const check = existsSync(own) ? own : join(import.meta.dirname, "..", "..", "consumer_impact.py");
-    return spawn(log, "python3.12", [check, `${evid}/consumer-impact.json`, "--head", head, "--wt", wt, "--changed", changed, ...(required ? ["--required"] : [])]);
+    return tool(log, "consumer_impact", `${evid}/consumer-impact.json`, "--head", head, "--wt", wt, "--changed", changed, ...(required ? ["--required"] : []));
   });
   gate("03", "runs", (log) => {
     const found = existsSync(evid) ? readdirSync(evid).filter((file) => /^runs.*\.txt$/.test(file)).sort(new Intl.Collator("en").compare) : []; // locale order, as the shell glob gave: check_runs reads the last trial
     const logs = found.length ? found.map((file) => `${evid}/${file}`) : [`${evid}/runs*.txt`];
-    return python(log, "check_runs.py", ["--head", head, "--changed", changed, ...logs]);
+    return tool(log, "check_runs", "--head", head, "--changed", changed, ...logs);
   });
   const draftArgs = [draft, "--triggers", triggers, "--expected", expected, "--wt", wt, "--labels", labels, "--rv", rv, "--evid-root", dirname(dirname(evid)), "--pr", pr!, "--changed", changed];
-  if (!env.DRAFT_CHECK) gate("04", "outside", (log) => python(log, "check_draft.py", [...draftArgs, "--step", "04"]));
-  gate("05", "draft", (log) => (env.DRAFT_CHECK ? python(log, env.DRAFT_CHECK, [draft, "--wt", wt, "--head", head]) : python(log, "check_draft.py", draftArgs)));
+  if (!env.DRAFT_CHECK) gate("04", "outside", (log) => tool(log, "check_draft", ...draftArgs, "--step", "04"));
+  gate("05", "draft", (log) => (env.DRAFT_CHECK ? python(log, env.DRAFT_CHECK, [draft, "--wt", wt, "--head", head]) : tool(log, "check_draft", ...draftArgs)));
   gate("06", "pin", (log) => {
     const pin = `${basename(draft, ".md")}.approved.sha256`;
     const say = (text: string) => writeSync(log, `${text}\n`);
@@ -134,7 +132,7 @@ main(([toolsDir, pr]) => {
     return 0;
   });
   if (readLines(draft).some((line) => line.startsWith("- Trạng thái: **đã post"))) {
-    if (!asOf) gate("07", "after", script("after_post.sh", pr!, draft));
+    if (!asOf) gate("07", "after", script("after_post", pr!, draft));
   } else if (env.ONLY) {
     // Step 07 was asked for; a full run before posting stays quiet.
     gate("07", "after", (log) => {

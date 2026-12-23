@@ -438,7 +438,7 @@ export function readPolicy(rules: string[]): Policy {
       // Each check names a script and arguments; prepare records it as blocked until an isolated runner is available.
       else if (key === "checks" && Array.isArray(value) && value.every((check) => Array.isArray(check) && check.every((part) => typeof part === "string") && /^[\w.-]+$/.test(check[0] ?? "")))
         policy.checks = value as string[][];
-      // "local" means the caller already runs in the cluster (the review agent's pod), where rv_k3s.sh talks to kubectl directly.
+      // "local" means the caller already runs in the cluster (the review agent's pod), where `rv k3s` talks to kubectl directly.
       else if (key === "k3sHost" && typeof value === "string" && (value === "local" || /^[\w.-]+@[\w.-]+$/.test(value))) policy.k3sHost = value;
       else throw new Error(`${file}: khóa "${key}" lạ hoặc giá trị sai kiểu`);
     }
@@ -503,7 +503,7 @@ function idleMs(widgetPath: string): number {
 }
 
 // A step in progress writes nothing until it is done: #19323 had 587 s between a start and the next event, longer than IDLE_MS.
-// Equal to the default TESTS_LOCK_WAIT in run_pr_tests.sh: a runner queued for the test lock is silent that long, so raise both together.
+// Equal to the default TESTS_LOCK_WAIT in run_pr_tests.ts: a runner queued for the test lock is silent that long, so raise both together.
 export const STEP_MS = 1_800_000;
 
 // The owner lock in begin separates Pi processes only: every runner started by one Pi has the same pid, so it cannot see a second runner on the same PR.
@@ -579,9 +579,8 @@ async function pipeline(
   timeout = 900_000,
   cwd?: string,
 ): Promise<{ code: number; out: string; err: string }> {
-  const python = process.env.SWAG_REVIEW_PYTHON ?? "python3.12";
   try {
-    const { stdout, stderr } = await run(python, [script, ...args], {
+    const { stdout, stderr } = await run(script, args, {
       timeout,
       cwd,
       maxBuffer: 4_000_000,
@@ -645,7 +644,7 @@ export default function (pi: ExtensionAPI): void {
   function fromDisk(pr: string, cwd = process.cwd()): Active | undefined {
     const root = findRoot(cwd);
     const env = root ? readPipelineEnv(join(root, TOOLS, ".pipeline-env")) : undefined;
-    return root && env ? { pr, script: join(root, TOOLS, "pipeline_step.py"), env, widget: "" } : undefined;
+    return root && env ? { pr, script: join(root, TOOLS, "rv"), env, widget: "" } : undefined;
   }
 
   function pick(pr: string | undefined): Active {
@@ -729,7 +728,7 @@ export default function (pi: ExtensionAPI): void {
         running.add(target.pr);
         let result: { code: number; out: string; err: string };
         try {
-          const argv = bare ? [action, target.pr] : [action, target.pr, step!];
+          const argv = ["pipeline_step", action, target.pr, ...(bare ? [] : [step!])];
           if (message) argv.push("--msg", message);
           result = await pipeline(target.script, argv, target.env, action === "prepare" ? PREPARE_MS : undefined);
         } finally {
@@ -821,9 +820,9 @@ export default function (pi: ExtensionAPI): void {
     const env: Env = { REPO: repo, RV: root, HANDBOOK: handbook, REVIEWER: reviewer, RULES: rules.join(delimiter), ...policyEnv(policy, repo) };
     const linkError = assembleTools(root, rules, env, link.pr);
     if (linkError) throw new Refusal(linkError);
-    const script = join(root, TOOLS, "pipeline_step.py");
+    const script = join(root, TOOLS, "rv");
     const pr = link.pr;
-    const begin = await pipeline(script, ["begin", pr, "--owner", String(process.pid), ...flags.filter((flag) => flag !== "--bg")], env);
+    const begin = await pipeline(script, ["pipeline_step", "begin", pr, "--owner", String(process.pid), ...flags.filter((flag) => flag !== "--bg")], env);
     if (begin.code !== 0) {
       // A review that never began must not keep other reviews from rebuilding the folder.
       rmSync(join(gatesDir(root, pr), "claim"), { force: true });
@@ -870,12 +869,12 @@ export default function (pi: ExtensionAPI): void {
     const ticker = setInterval(show, 1000);
     let result: Awaited<ReturnType<typeof pipeline>>;
     try {
-      result = await pipeline(join(engineDir(), "review_board.py"), argv, columns, Number(process.env.REVIEW_BOARD_TIMEOUT_MS) || 60_000, root);
+      result = await pipeline(join(engineDir(), "rv"), ["review_board", ...argv], columns, Number(process.env.REVIEW_BOARD_TIMEOUT_MS) || 60_000, root);
     } finally {
       clearInterval(ticker);
       ui?.setStatus("review-board", undefined);
     }
-    if (result.code !== 0) throw new Refusal(result.err || result.out || "review_board.py lỗi không rõ");
+    if (result.code !== 0) throw new Refusal(result.err || result.out || "review_board lỗi không rõ");
     return [result.out, result.err].filter(Boolean).join("\n");
   }
 

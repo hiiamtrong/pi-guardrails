@@ -1,9 +1,9 @@
-// run_pr_tests.ts <launcher> <PR or worktree path> <pytest args...>
+// run_pr_tests.ts <tools> <PR or worktree path> <pytest args...>
 // Run pytest on a PR head without rebuilding the image: mount the PR worktree's swag/, tests/ and libs/ read-only over the compose
 // `api` image. Only valid while the dependency diff between the image and the PR is trivial.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { lines, mainAsync, record, statusOf } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
@@ -13,9 +13,9 @@ const SUMMARY = /[0-9]+ (passed|failed|error)|no tests ran/;
 // Only result lines reach the agent: the rest of a run is noise that costs tokens.
 const shown = (line: string) => /passed|failed|error|FAILED|ERROR|Error|assert|R[0-9]+::/.test(line) && !/Warning|warn\(/.test(line);
 
-export async function main([launcher, target = "", ...pytest]: string[]): Promise<number> {
+export async function main([toolsDir, target = "", ...pytest]: string[]): Promise<number> {
   const env = process.env;
-  const tools = resolve(dirname(launcher));
+  const tools = resolve(toolsDir);
   const repo = resolve(tools, "../../..");
   const rvBin = env.RV_BIN || `${tools}/rv`;
   const isDirectory = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -28,13 +28,13 @@ export async function main([launcher, target = "", ...pytest]: string[]): Promis
   const die = (code: number, message: string) => {
     console.error(message);
     ledger(env.RV ?? "", code, message);
-    console.log("ledger: recorded"); // the marker stops run_tests_rc.sh adding a second line
+    console.log("ledger: recorded"); // the marker stops rv run_tests_rc adding a second line
     return code;
   };
   if (!isDirectory(wt)) return die(1, `no worktree at ${wt}`);
   process.chdir(repo);
   // REVIEW_ENV=k3s (the default once pipeline.json names a "k3sHost") runs the tests in a pod of their own on the k3s node: its own
-  // databases, no shared lock, nothing left behind (see k3s/rv_k3s.sh). REVIEW_ENV=local keeps the compose stack on this machine,
+  // databases, no shared lock, nothing left behind (see src/runner/rv_k3s.ts). REVIEW_ENV=local keeps the compose stack on this machine,
   // shared and one run at a time. No silent fallback to it: a run whose .pipeline-env lost K3S_SSH (or was overwritten by another
   // session) used to start the compose databases here, and they stayed up for days. Local is a deliberate debug choice.
   if (!env.K3S_SSH && env.REVIEW_ENV !== "local") {
@@ -45,8 +45,8 @@ export async function main([launcher, target = "", ...pytest]: string[]): Promis
   if ((env.REVIEW_ENV || (env.K3S_SSH ? "k3s" : "local")) === "k3s") {
     if (env.EXTRA_DOCKER_ARGS) console.error("cảnh báo: EXTRA_DOCKER_ARGS không dùng với k3s, cả worktree đã được chép lên pod");
     const label = env.PROBE_LABEL ? `export PROBE_LABEL='${env.PROBE_LABEL}'; ` : "";
-    // RV_BIN=true: this script records the ledger line itself, so rv_k3s.sh must not add a second one.
-    const done = spawnSync(`${tools}/k3s/rv_k3s.sh`, ["run", "swag-server", prn || "0", wt, `${label}python -m pytest -q -s -p no:cacheprovider -rfE ${words}`], {
+    // RV_BIN=true: this script records the ledger line itself, so rv k3s must not add a second one.
+    const done = spawnSync(`${tools}/rv`, ["k3s", "run", "swag-server", prn || "0", wt, `${label}python -m pytest -q -s -p no:cacheprovider -rfE ${words}`], {
       encoding: "utf8", stdio: ["inherit", "pipe", "inherit"], maxBuffer: 256 * 1024 * 1024, env: { ...env, RV_BIN: "true", RV_PYTEST_STORES: "1" },
     });
     const status = statusOf(done);
@@ -118,7 +118,7 @@ export async function main([launcher, target = "", ...pytest]: string[]): Promis
       if (!holder) {
         if (++blind >= 5) return die(2, `ABORT: không tạo được khoá ${lock} (có file lạ ở đó?)`);
         await delay(1000);
-      } else if (spawnSync("ps", ["-p", holder, "-o", "command="], { encoding: "utf8" }).stdout?.includes("run_pr_tests.sh")) {
+      } else if (spawnSync("ps", ["-p", holder, "-o", "command="], { encoding: "utf8" }).stdout?.includes("run_pr_tests")) {
         if (!waited) console.error(`đợi lượt chạy test: pid ${holder} đang chạy (mọi PR dùng chung DB test)`);
         if (waited >= limit) return die(2, `ABORT: đợi quá ${limit}s, pid ${holder} vẫn giữ ${lock}: dừng nó hoặc xoá khoá rồi chạy lại`);
         waited++;

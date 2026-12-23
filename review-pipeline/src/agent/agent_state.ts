@@ -1,4 +1,9 @@
-// What it prints and what each state means: agent/agent_state.sh.
+// `rv agent_state`: what the k3s review agent knows about each pull request, as JSON on stdout:
+//   {"<owner/repo>": {"<PR>": {"state": "reviewing"|"draft"|"posted", "at": <epoch seconds>,
+//                              "event": "APPROVE", "gates": ["00 intake PASS", ...], "summary": ["...", ...]}}}
+// "reviewing" is a Job still running, "draft" a draft on the volume that nobody posted, "posted" a step 06 that passed; event, gates and
+// summary come from the newest draft, so plugboard can show what that draft will post without a second round trip.
+// Read-only: it lists files in the pod and Jobs on the node, and writes nothing. PROJECTS names another agent-projects.json.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { lines, mainAsync, quote } from "../gates/shell.ts";

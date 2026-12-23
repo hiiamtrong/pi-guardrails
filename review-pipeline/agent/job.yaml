@@ -1,4 +1,4 @@
-# One unattended review. rvctl.sh fills the __NAME__ placeholders and creates it in the review-agent namespace.
+# One unattended review. `rv review` fills the __NAME__ placeholders and creates it in the review-agent namespace.
 # Only this project's GitHub token is mapped in, so the agent never holds another account's token.
 apiVersion: batch/v1
 kind: Job
@@ -25,7 +25,7 @@ spec:
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
-          command: ["/opt/agent/run_review.sh", "__PROJECT__", "__PR__"]
+          command: ["/Users/hiiamtrong/.pi/agent/git/github.com/hiiamtrong/pi-guardrails/review-pipeline/rv", "run_review", "__PROJECT__", "__PR__"]
           env:
             - { name: RV_HOST, value: agent }
             - { name: MODEL, value: "__MODEL__" }

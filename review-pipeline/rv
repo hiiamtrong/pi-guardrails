@@ -1,2 +1,57 @@
-#!/usr/bin/env -S node --experimental-strip-types --no-warnings
-import "./src/cli.ts";
+#!/bin/sh
+# The one entry point of the review pipeline: rv <command> [args]. The code is in src/, this only picks the file.
+# A project's own <tools>/<command>.sh or .py, linked in by /review-pr, runs instead of the built-in one.
+# <tools> is the folder rv was run from, not resolved through links: the overrides and .pipeline-env are there.
+tools=$(dirname "$0")
+src=$(dirname "$(realpath "$0")")/src
+# launchd (and so plugboard) has neither nvm's node nor pi on PATH.
+command -v node >/dev/null 2>&1 || { newest=$(ls -d "$HOME"/.nvm/versions/node/v*/bin 2>/dev/null | sort -V | tail -1); export PATH="$PATH${newest:+:$newest}"; }
+
+name=${1-}
+[ $# -eq 0 ] || shift
+absolute() { CDPATH= cd -- "$tools" && pwd; }
+
+# file: what runs. first: the argument it takes before the caller's. env: what a run by hand reads from .pipeline-env.
+first= verb= env=
+case $name in
+  record|errors) exec node --experimental-strip-types --no-warnings "$src/cli.ts" "$tools" "$name" "$@" ;;
+  after_post|check_head|comments_seen|gate_comments|gate_intake|pipeline_status) file=gates/$name.ts first=$tools env=all ;;
+  check_base) file=gates/$name.ts first=$tools ;;
+  check_draft|check_impact|check_runs|consumer_impact|post_guard|seen_from_table) file=gates/$name.ts ;;
+  check_local_paths) file=gates/local_paths.ts ;;
+  # The drafts are beside the tools folder, not beside the engine.
+  build_payload) file=gates/$name.ts first=$(dirname "$(absolute)") ;;
+  notion_ticket|pipeline_ui|xlsx_rows) file=$name.ts ;;
+  pipeline_step) file=$name.ts first=$(absolute) ;;
+  review_board) file=board.ts ;;
+  run_pr_tests) file=runner/$name.ts first=$tools env=k3s ;;
+  run_tests_rc) file=runner/$name.ts first=$tools env=all ;;
+  k3s) file=runner/rv_k3s.ts first=$(absolute)/k3s ;;
+  build_image) file=runner/$name.ts first=$(absolute)/k3s ;;
+  sync|secrets|memory-diff|review|fetch|draft|ask|post|status) file=agent/rvctl.ts first=$(absolute)/agent verb=$name ;;
+  agent_state|run_review) file=agent/$name.ts ;;
+  build_agent_image|check_tokens|set_secrets) file=agent/$name.ts first=$(absolute)/agent ;;
+  *)
+    echo "usage: rv <command> [args]
+commands: after_post agent_state ask build_agent_image build_image build_payload check_base check_draft check_head check_impact
+  check_local_paths check_runs check_tokens comments_seen consumer_impact draft errors fetch gate_comments gate_intake k3s
+  memory-diff notion_ticket pipeline_status pipeline_step pipeline_ui post post_guard record review review_board run_pr_tests
+  run_review run_tests_rc secrets seen_from_table set_secrets status sync xlsx_rows" >&2
+    exit 2 ;;
+esac
+
+[ ! -f "$tools/$name.sh" ] || exec bash "$tools/$name.sh" "$@"
+[ ! -f "$tools/$name.py" ] || exec "${SWAG_REVIEW_PYTHON:-python3.12}" "$tools/$name.py" "$@"
+
+# Run by hand, nothing is exported: the /review-pr extension wrote the environment next to the tools.
+if [ -f "$tools/.pipeline-env" ]; then
+  case $env in
+    all) [ -n "${RV:-}" ] || . "$tools/.pipeline-env" ;;
+    # Only K3S_SSH, read in a subshell: the caller's REPO must survive for the ledger.
+    k3s) [ -n "${K3S_SSH:-}" ] || { K3S_SSH=$(. "$tools/.pipeline-env" >/dev/null 2>&1; printf %s "${K3S_SSH:-}"); export K3S_SSH; } ;;
+  esac
+fi
+
+[ -z "$verb" ] || set -- "$verb" "$@"
+[ -z "$first" ] || set -- "$first" "$@"
+exec node --experimental-strip-types --no-warnings "$src/$file" "$@"

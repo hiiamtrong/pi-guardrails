@@ -53,7 +53,7 @@ function guard({ repo, reviewer, pr, draft, dev10, event, "files-sha": filesSha,
   const state = gh(["api", `repos/${repo}/pulls/${pr}`, "--jq", '"\\(.state) \\(.merged) \\(.head.sha) \\(.base.ref)"'], "could not read the PR");
   const [prState, merged, prHead, prBase = ""] = state.split(" ");
   if (`${prState} ${merged} ${prHead}` !== `open false ${review.commit_id}`) fail(`PR state changed: ${state}`);
-  if (run(join(tools, "check_base.sh"), [repo, pr, prBase]).code !== 0) {
+  if (run(join(tools, "rv"), ["check_base", repo, pr, prBase]).code !== 0) {
     fail(`PR base is ${prBase}: not ${branch}, and not the open branch of a parent PR named under PR Dependencies`);
   }
   const changed = gh(["api", "--paginate", `repos/${repo}/pulls/${pr}/files?per_page=100`, "--jq", ".[].filename"], "could not list the PR's files");
@@ -71,13 +71,13 @@ function guard({ repo, reviewer, pr, draft, dev10, event, "files-sha": filesSha,
 
   // #19233: a .seen dumped from the live list made this check pass for comments nobody had read.
   if (!statSync(`${draft}.seen`, { throwIfNoEntry: false })?.isFile()) fail(`no ${draft}.seen`);
-  const table = run("python3.12", [join(tools, "seen_from_table.py"), draftPath]);
+  const table = run(join(tools, "rv"), ["seen_from_table", draftPath]);
   const seen = readFileSync(`${draft}.seen`, "utf8").replace(/\n$/, "").split("\n").sort(byBytes).join("\n").replace(/\n+$/, "");
   if (table.code !== 0 || table.out !== seen) fail(`${draft}.seen is not the draft's Comment table`);
 
   const statusFile = join(out, `${draft}-status.txt`);
   const log = openSync(statusFile, "w");
-  const status = spawnSync(join(tools, "pipeline_status.sh"), [pr], {
+  const status = spawnSync(join(tools, "rv"), ["pipeline_status", pr], {
     env: { ...process.env, DRAFT: draftPath, WORK: join(out, `${draft}-status`) }, stdio: ["ignore", log, log],
   });
   closeSync(log);
@@ -87,14 +87,14 @@ function guard({ repo, reviewer, pr, draft, dev10, event, "files-sha": filesSha,
   }
 
   // Every review and comment on the PR, bots included, must be in the list written after reading and classifying them.
-  const unseen = run(join(rv, "reports/reviews/tools/comments_seen.sh"), [pr, "--unseen", join(postDir, `${draft}.seen`)]);
+  const unseen = run(join(rv, "reports/reviews/tools/rv"), ["comments_seen", pr, "--unseen", join(postDir, `${draft}.seen`)]);
   if (unseen.code !== 0) fail(`comments not in the draft (rc=${unseen.code}): ${unseen.out.split("\n").map((line) => head(line, 200)).join("|")}`);
   const pin = spawnSync("shasum", ["-a", "256", "-c", `${draft}.approved.sha256`], { stdio: ["ignore", "ignore", "inherit"] });
   if (pin.status !== 0) fail("payload differs from the approved text");
 
   // The POST sends these files, not the draft step 05 read: a rebuilt-late or edited one can still carry a local path.
   const replies = readdirSync(".").filter((name) => name.startsWith(`${draft}.reply-`) && name.endsWith(".json")).sort();
-  const local = run("python3.12", [join(tools, "check_local_paths.py"), "--payload", `${draft}.review.json`, ...replies], "pipe");
+  const local = run(join(tools, "rv"), ["check_local_paths", "--payload", `${draft}.review.json`, ...replies], "pipe");
   if (local.code !== 0) {
     fail(`the payload cites paths only this machine has: ${head([local.out, local.err].filter(Boolean).join("\n"), 300).replaceAll("\n", " ")}`);
   }

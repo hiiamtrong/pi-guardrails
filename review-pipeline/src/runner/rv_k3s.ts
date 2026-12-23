@@ -1,4 +1,22 @@
-// rv_k3s.ts <k3s-dir> run <profile> <PR> <worktree> <command>. The contract is described in k3s/rv_k3s.sh.
+// rv_k3s.ts <k3s-dir> run <profile> <PR> <worktree> <command>, run as `rv k3s run ...`.
+// Runs <command> (a shell snippet) on a pod of its own on the k3s node: the PR's code and its databases live and die together, so two
+// reviews never share a database, a lock or a container. The reviewer's agent stays on this machine; only the test run goes to the node.
+//   queue:  the pod waits (Pending) until the node has room for it. Waiting is free: RV_QUEUE_WAIT (default 1200 s) only caps how long we are willing to wait, so a slot is found well inside an agent tool call.
+//   setup:  starts databases, builds the schema. Capped by RV_SETUP_TIMEOUT (default 600 s).
+//   run:    <command> in the pod. RV_RUN_TIMEOUT (default 1500 s) starts only here, once the pod is ready and set up.
+//   kept:   the pod stays for the next run of the same PR from this machine (name rv-<profile>-<PR>-<host>-keep): a fresh pod cost 2 s to start, 1 s to ship the code and
+//           5 s to build the databases on every run, and most runs of a review are under 5 s of tests. A run reuses it only while it is Running,
+//           has RV_RUN_TIMEOUT left before the node's deadline, and was set up with the same migration files (RV_SCHEMA_DIRS of the profile,
+//           hashed into the label rv/schema); otherwise the old pod goes and a new one is built. The databases keep what earlier runs left.
+//   ship:   the code is wiped (all but the dependencies) and shipped on every run, in a fresh pod too: the image holds the tree it was built
+//           from, and a file this tree does not have must not be there to import or apply. RV_FRESH_POD=1 asks for
+//           a throwaway pod (a probe that counts rows wants empty databases); a second run of the same PR at the same time gets one by itself.
+//   gone:   a throwaway pod is deleted on exit and on a signal; a kept pod when its setup or run broke (exit 124/125), and every pod by the
+//           node itself after RV_POD_DEADLINE (default 5400 s) from its creation.
+// Needs K3S_SSH (user@host of the node, set by "k3sHost" in pipeline.json). Output of <command> goes to stdout, our own messages to stderr.
+// K3S_SSH=local is for a caller that already runs in the cluster (the review agent's pod): kubectl is run directly with the pod's service account, there is no node to
+// ssh into and no image store to refill (the image is on the node already). RV_HOST then names the kept pod, since a Job's pod gets a new host name every run.
+// Exit: the command's own status, or 123 the PR head moved while we waited, 124 a timeout, 125 the node or the pod could not be used.
 import { spawn, spawnSync, type SpawnOptions, type SpawnSyncOptions } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
 import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -62,7 +80,7 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     const abort = (message: string, status = 125) => {
       throw new Stop(message, status);
     };
-    if (verb !== "run" || argv.length < 5) abort("usage: rv_k3s.sh run <profile> <PR> <worktree> <command>");
+    if (verb !== "run" || argv.length < 5) abort("usage: rv k3s run <profile> <PR> <worktree> <command>");
     if (!/^[0-9]+$/.test(pr)) abort(`ABORT: PR phải là số, nhận được '${pr}'`);
     if (!/^[a-z0-9-]+$/.test(profile)) abort(`ABORT: tên profile lạ '${profile}'`);
     const target = process.env.K3S_SSH || abort('ABORT: K3S_SSH trống: đặt "k3sHost": "user@host" trong pipeline.json của dự án (host của node k3s qua Tailscale)');
@@ -70,7 +88,7 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     if (!isFile(`${profiles}/${profile}.pod.yaml`)) abort(`ABORT: không có profile ${profile} trong ${profiles}`);
     if (!isDirectory(tree)) abort(`ABORT: không có worktree ${tree}`);
     const wt = realpathSync(tree);
-    // The profile is a shell file (it defines rv_build for build_image.sh), so the shell reads it.
+    // The profile is a shell file (it defines rv_build for `rv build_image`), so the shell reads it.
     const conf = spawnSync("bash", ["-c", 'set -a; . "$1" >&2; env -0', "_", `${profiles}/${profile}.conf`], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
     if (conf.status !== 0) abort(`ABORT: không đọc được ${profiles}/${profile}.conf`);
     const env: Record<string, string> = Object.fromEntries(conf.stdout.split("\0").filter(Boolean).map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]));
@@ -146,12 +164,12 @@ export async function main([here, ...argv]: string[]): Promise<number> {
       rmSync(ctl, { recursive: true, force: true });
     };
 
-    const checker = `${here}/../check_head.sh`;
+    const checker = `${here}/../rv`;
     let moved = "";
     const headMoved = () => {
       if (!isFile(checker)) return false;
       // The scripts that call us may have reused REPO for a path: the environment the extension wrote next to the tools is the source of truth.
-      const done = spawnSync("bash", ["-c", '[ ! -f "$1" ] || . "$1"; exec "$2" "$3"', "_", `${here}/../.pipeline-env`, checker, pr], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
+      const done = spawnSync("bash", ["-c", '[ ! -f "$1" ] || . "$1"; exec "$2" check_head "$3"', "_", `${here}/../.pipeline-env`, checker, pr], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
       moved = done.stderr ?? "";
       return done.status === 5;
     };
@@ -164,7 +182,7 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     // A side tree of the PR (swag-pr-<N>-main, -mut, -trial) keeps a pod of its own: base and head must not share databases.
     let side = (new RegExp(`/swag-pr-${pr}-([^/]*)$`).exec(wt)?.[1] ?? "").toLowerCase().replace(/[^a-z0-9\n-]/g, "-").slice(0, 12);
     if (side) side = `${side}-${createHash("sha256").update(`${wt}\n`).digest("hex").slice(0, 8)}`;
-    // One kept pod per tree, one run in it at a time: the lock is a link to our pid (symlink is atomic, as in run_pr_tests.sh), and a
+    // One kept pod per tree, one run in it at a time: the lock is a link to our pid (symlink is atomic, as in run_pr_tests.ts), and a
     // lock whose pid is gone is taken over. Two runs started in the same instant (develop and trial, step 03) must not both get the pod.
     if (!env.RV_FRESH_POD && pr !== "0") {
       const path = `${env.TMPDIR || "/tmp"}/rv-k3s-keep-${profile}-${pr}-${host}${side ? `-${side}` : ""}`;
@@ -247,7 +265,7 @@ done
           }
           return 125;
         }
-        if (/ErrImageNeverPull|InvalidImageName|CreateContainerConfigError/.test(phase)) abort(`ABORT: pod ${pod} không khởi động được (${phase}): image ${image} chưa có trên node, chạy k3s/build_image.sh ${profile}`);
+        if (/ErrImageNeverPull|InvalidImageName|CreateContainerConfigError/.test(phase)) abort(`ABORT: pod ${pod} không khởi động được (${phase}): image ${image} chưa có trên node, chạy rv build_image ${profile} <checkout>`);
         if (waited >= queueWait) abort(`ABORT: đợi quá ${queueWait}s mà node vẫn chưa có chỗ cho pod ${pod}`);
         if (waited > 0 && waited % setting("RV_HEAD_CHECK", 60) === 0) headCheck();
         if (!noted && waited >= 20) {

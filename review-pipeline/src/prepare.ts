@@ -229,8 +229,8 @@ export async function prepare(tools: string, pr: string): Promise<number> {
 
   try {
     await headNow("remote-head");
-    await operation("intake", [join(tools, "gate_intake.sh"), pr, wt]);
-    await operation("comments", [join(tools, "comments_seen.sh"), pr], { artifact: "comments.tsv" });
+    await operation("intake", [join(tools, "rv"), "gate_intake", pr, wt]);
+    await operation("comments", [join(tools, "rv"), "comments_seen", pr], { artifact: "comments.tsv" });
     await operation("description", ["gh", "api", `repos/${repo}/pulls/${pr}`, "--jq", ".body"], { artifact: "description.txt" });
     await operation("changed", ["git", "-C", wt, "-c", "core.quotepath=false", "diff", "--name-only", base, head], { artifact: "changed.txt" });
     await scan("scan_triggers", "triggers.tsv", [wt, base, head, join(dir, "description.txt")]);

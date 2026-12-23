@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { CODES, type Code, type ErrorClass } from "./ledger/codes.ts";
 import { importEvents, ledgerFile, readAll, record, summarize } from "./ledger/ledger.ts";
@@ -10,10 +10,11 @@ const USAGE = `usage:
 
 const number = (value: string | undefined) => (value !== undefined && value.trim() !== "" && Number.isFinite(Number(value)) ? Number(value) : undefined);
 
-// Run by hand, REPO is not exported: /review-pr wrote it beside rv. argv[1] keeps the tools-folder symlink, import.meta.url would not.
+// Run by hand, REPO is not exported: /review-pr wrote it beside rv, in the tools folder rv passes first.
+const [tools, command, ...rest] = process.argv.slice(2);
 function envRepo(): string | undefined {
   if (process.env.REPO) return process.env.REPO;
-  const file = join(dirname(process.argv[1]), ".pipeline-env");
+  const file = join(tools, ".pipeline-env");
   return existsSync(file) ? /^export REPO='([^']*)'$/m.exec(readFileSync(file, "utf8"))?.[1] : undefined;
 }
 
@@ -83,7 +84,6 @@ function errorsCommand(argv: string[]): number {
   return 0;
 }
 
-const [command, ...rest] = process.argv.slice(2);
 if (command === "record") recordCommand(rest);
 else if (command === "errors") process.exitCode = errorsCommand(rest);
 else {

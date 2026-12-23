@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -21,6 +21,7 @@ function fixture(t: TestContext) {
   const tools = join(root, "tools");
   const bin = join(root, "bin");
   for (const dir of [rv, tools, bin]) mkdirSync(dir);
+  symlinkSync(resolve("review-pipeline/rv"), join(tools, "rv"));
   const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
   git(rv, "init", "-q");
   writeFileSync(join(rv, "a.py"), "x = 1\n");

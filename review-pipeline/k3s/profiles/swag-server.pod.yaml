@@ -1,5 +1,5 @@
 # One swag-server test run: the databases and the runner share the pod's network (localhost), so nothing outside can reach them and
-# nothing inside is shared with another run. The words between double underscores are filled in by rv_k3s.sh.
+# nothing inside is shared with another run. The words between double underscores are filled in by `rv k3s`.
 # shortcut: the Mongo here is one replica set, not the sharded mongos the compose stack runs (tests/services.py makes the same choice).
 apiVersion: v1
 kind: Pod

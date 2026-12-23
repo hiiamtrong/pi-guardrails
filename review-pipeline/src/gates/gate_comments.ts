@@ -5,7 +5,7 @@ import { byBytes, indent, lines, main, needReview, run } from "./shell.ts";
 
 main(([tools, pr, draft, asOf]) => {
   const { rv } = needReview();
-  const listed = run(`${rv}/reports/reviews/tools/comments_seen.sh`, [pr!]);
+  const listed = run(`${rv}/reports/reviews/tools/rv`, ["comments_seen", pr!]);
   if (listed.code !== 0) {
     console.log(`COMMENTS: ABORT không đọc được comment của #${pr}`);
     return 2;
@@ -13,7 +13,7 @@ main(([tools, pr, draft, asOf]) => {
   let live = lines(listed.out);
   if (asOf) live = live.filter((row) => (row.split("\t")[1] ?? "").split(" ")[0]!.slice(0, 11) <= asOf);
   console.log(`COMMENTS: ${live.length} comment/review trên GitHub${asOf ? ` tính đến ${asOf} UTC` : ""}`);
-  const table = run("python3.12", [`${tools}/seen_from_table.py`, draft!], "pipe");
+  const table = run(`${tools}/rv`, ["seen_from_table", draft!], "pipe");
   if (table.err) console.log(table.err.replace(/^/gm, "  "));
   let code = 0;
   if (table.code !== 0) {
@@ -26,7 +26,7 @@ main(([tools, pr, draft, asOf]) => {
     console.log(`COMMENTS: FAIL chưa có trong bảng:\n${indent(missing)}`);
     code = 1;
   }
-  // A .seen dumped with `comments_seen.sh --ids` lists unread comments too and turns the post guard green.
+  // A .seen dumped with `rv comments_seen --ids` lists unread comments too and turns the post guard green.
   const seenFile = process.env.SEEN;
   if (seenFile) {
     let seen: string | undefined;

@@ -29,7 +29,7 @@ main(([tools, pr, worktree]) => {
   const git = (dir: string, args: string[], stderr: "inherit" | "ignore" | "pipe" = "ignore") => run("git", ["-C", dir, ...args], stderr);
 
   check(`state=${state} merged=${merged} mergedAt=${mergedAt}`, state === "open" && merged === "false");
-  const accepted = run(`${tools}/check_base.sh`, [repo, pr!, base]);
+  const accepted = run(`${tools}/rv`, ["check_base", repo, pr!, base]);
   check(`base=${base}${accepted.out ? ` (${accepted.out})` : ""}`, accepted.code === 0);
   const pattern = process.env.AUTHOR_PATTERN;
   if (pattern) check(`author=${author} (khớp authorPattern ${pattern})`, new RegExp(pattern).test(author));
@@ -50,7 +50,7 @@ main(([tools, pr, worktree]) => {
 
   const work = process.env.WORK;
   if (code === 0 && work) {
-    // The head this review starts from: check_head.sh stops later steps once GitHub has another one.
+    // The head this review starts from: rv check_head stops later steps once GitHub has another one.
     // A failed intake must not move it, and a reuse keeps the head before the move in reuse-head.sha, once.
     try {
       mkdirSync(work, { recursive: true });

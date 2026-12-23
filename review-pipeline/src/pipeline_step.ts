@@ -338,11 +338,18 @@ function cmdEnd(a: Args) {
   console.log("ok");
 }
 
+// Still an "end" event, so every reader that frees or restarts a finished review needs no change.
+function cmdCancel(a: Args) {
+  if (!a.msg.trim()) throw new Stop("rv pipeline_step cancel: cần --msg <lý do>", 2);
+  emit(workDir(a.pr), a.pr, "-", "end", a.msg, { cancelled: true });
+  console.log("ok");
+}
+
 type Args = { cmd: string; pr: string; step: string; msg: string; noOpen: boolean; restart: boolean; takeover: boolean; owner: number | undefined };
 
 // The argument shapes argparse enforced: a step is positional only for start, note and done, and the begin flags
 // are refused elsewhere (exit 2, as argparse did).
-const COMMANDS: Record<string, string[]> = { begin: ["pr"], start: ["pr", "step"], note: ["pr", "step"], done: ["pr", "step"], end: ["pr"], stop: ["pr"], prepare: ["pr"] };
+const COMMANDS: Record<string, string[]> = { begin: ["pr"], start: ["pr", "step"], note: ["pr", "step"], done: ["pr", "step"], end: ["pr"], cancel: ["pr"], stop: ["pr"], prepare: ["pr"] };
 
 function parseCli(argv: string[]): Args {
   const [cmd, ...rest] = argv;
@@ -399,6 +406,9 @@ export async function main(argv: string[]): Promise<number> {
       return prepare(tools, a.pr);
     case "end":
       cmdEnd(a);
+      return 0;
+    case "cancel":
+      cmdCancel(a);
       return 0;
     default:
       return cmdStop(a);

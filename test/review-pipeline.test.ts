@@ -805,6 +805,18 @@ test("review_start refuses a bad link, a checkout that is not the PR's repo and 
   handlers.session_shutdown();
 });
 
+test("review_step action=cancel needs a reason and finishes the review", async () => {
+  const { root } = repo();
+  const { tools, handlers, sent } = setup();
+  await inCheckout(root, () => tools.review_start!("1", { link: "https://github.com/swaglive/swag-server/pull/19233", background: false }));
+  await tools.review_step!("2", { action: "start", step: "03", pr: "19233" });
+  await assert.rejects(tools.review_step!("3", { action: "cancel", pr: "19233", message: " " }), /cần message là lý do huỷ/);
+  assert.equal((await tools.review_step!("4", { action: "cancel", pr: "19233", message: "chờ cập nhật" })).content[0].text, "ok cancel");
+  handlers.agent_settled({ aborted: false } as never);
+  assert.equal(sent.length, 0, "a cancelled review is not asked to continue");
+  handlers.session_shutdown();
+});
+
 test("a foreground review that stops before step 05 without a blocker is reminded once per step", async () => {
   const { root } = repo();
   const { tools, handlers, sent } = setup();

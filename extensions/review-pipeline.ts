@@ -100,7 +100,7 @@ export function claimProjectRules(root: string): void {
 }
 
 const STEPS = ["00", "01", "02", "03", "04", "05", "06", "07"];
-const ACTIONS = ["start", "note", "done", "end", "prepare"];
+const ACTIONS = ["start", "note", "done", "end", "cancel", "prepare"];
 const WIDGET = "review-pipeline";
 export const RED_GATE = 10;
 
@@ -687,7 +687,7 @@ export default function (pi: ExtensionAPI): void {
       name: "review_step",
       label: "Review step",
       description:
-        "Report progress of a /review-pr run. start: begin a step and get its instructions. note: say what you are doing now. done: run that step's gate, whose verdict is final. end: finish the review. prepare: collect intake, comments, diff and trigger scans into a manifest, without passing any step. Several PRs can be open at once: pass pr to say which.",
+        "Report progress of a /review-pr run. start: begin a step and get its instructions. note: say what you are doing now. done: run that step's gate, whose verdict is final. end: finish the review. cancel: drop the review without posting, only when the user asks, with the reason in message. prepare: collect intake, comments, diff and trigger scans into a manifest, without passing any step. Several PRs can be open at once: pass pr to say which.",
       promptGuidelines: [
         "During a /review-pr run, call review_step at every step boundary so the live UI shows the current step.",
         "Pass pr=<PR number> on every review_step call; it is required when more than one review is open.",
@@ -707,7 +707,7 @@ export default function (pi: ExtensionAPI): void {
           },
           message: {
             type: "string",
-            description: "One short line shown in the UI, required for note",
+            description: "One short line shown in the UI, required for note and cancel",
           },
         },
         required: ["action"],
@@ -719,11 +719,13 @@ export default function (pi: ExtensionAPI): void {
           params.message === undefined ? undefined : String(params.message);
         if (!ACTIONS.includes(action))
           throw new Error(`action phải là một trong ${ACTIONS.join(", ")}`);
-        const bare = action === "end" || action === "prepare";
+        const bare = action === "end" || action === "cancel" || action === "prepare";
         if (!bare && (!step || !STEPS.includes(step)))
           throw new Error(`action=${action} cần step là một trong ${STEPS.join(" ")}`);
         if (action === "note" && !message)
           throw new Error("action=note cần message");
+        if (action === "cancel" && !message?.trim())
+          throw new Error("action=cancel cần message là lý do huỷ");
         const target = pick(params.pr === undefined ? undefined : String(params.pr).replace(/^#/, ""));
         if (running.has(target.pr))
           throw new Error(`PR #${target.pr} đang có một review_step chạy trong phiên này: đợi nó xong rồi gọi lại, hai bước cùng chạy sẽ giẫm lên evidence, bản nháp và worktree của review`);
@@ -741,7 +743,7 @@ export default function (pi: ExtensionAPI): void {
         if (code !== 0 && code !== RED_GATE) throw new Error(err || out);
         if (action === "done" && step === "05" && /VERDICT bước 05\b[^\n]*: (pass|manual)\b/.test(out))
           rmSync(join(gatesDir(target.env.RV, target.pr), "reuse-head.sha"), { force: true });
-        if (action === "end") target.finished = true;
+        if (action === "end" || action === "cancel") target.finished = true;
         // A red gate or a manual verdict may need a person, and after step 05 the reviewer reads the draft: those stops are right.
         if (!bare && (action === "done" ? step! < "05" && /^VERDICT bước [^\n]*: pass\b/m.test(out) : step! <= "05")) target.unfinished = step;
         return {

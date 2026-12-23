@@ -31,9 +31,9 @@ const IDLE_WARN_SECONDS = 300;
 export const PORTS = Array.from({ length: 100 }, (_, i) => 8765 + i);
 
 export type Item = { st: string; name: string; msg: string; detail: string[] };
-export type Event = { ts: number; step?: string; state?: string; msg?: string; verdict?: string; items?: Item[] };
+export type Event = { ts: number; step?: string; state?: string; msg?: string; verdict?: string; items?: Item[]; cancelled?: boolean };
 export type StepState = { state: string; start: number | null; end: number | null; notes: [number, string][]; items: Item[] | null; msg: string };
-export type Meta = { begin: number | null; end: number | null; endMsg: string; last: string | null; lastTs: number | null };
+export type Meta = { begin: number | null; end: number | null; endMsg: string; cancelled: boolean; last: string | null; lastTs: number | null };
 
 const E = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -119,7 +119,7 @@ export function readEvents(path: string): Event[] {
 
 export function model(events: Event[]) {
   const steps: Record<string, StepState> = Object.fromEntries(STEPS.map(([num]) => [num, { state: "wait", start: null, end: null, notes: [], items: null, msg: "" }]));
-  const meta: Meta = { begin: null, end: null, endMsg: "", last: null, lastTs: null };
+  const meta: Meta = { begin: null, end: null, endMsg: "", cancelled: false, last: null, lastTs: null };
   for (const ev of events) {
     const kind = ev.state;
     const num = ev.step;
@@ -128,6 +128,7 @@ export function model(events: Event[]) {
     else if (kind === "end") {
       meta.end = ev.ts;
       meta.endMsg = ev.msg ?? "";
+      meta.cancelled = ev.cancelled === true;
     } else if (num !== undefined && Object.hasOwn(steps, num)) {
       const s = steps[num];
       meta.last = num;
@@ -179,6 +180,7 @@ export const clock = (ts: number) => {
 const trimTail = (text: string) => text.replace(/[: ]+$/, "");
 
 export function bannerOf(steps: Record<string, StepState>, meta: Meta, now: number, fmt = fmtSecs): [string, string] {
+  if (meta.end && meta.cancelled) return ["wait", `Đã huỷ: ${meta.endMsg}`];
   if (meta.end) return ["ok", `Xong: ${meta.endMsg || "review kết thúc"}`];
   const running = STEPS.map(([num]) => num).filter((num) => steps[num]!.state === "running");
   if (running.length) {

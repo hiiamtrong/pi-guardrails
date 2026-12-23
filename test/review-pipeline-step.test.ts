@@ -234,6 +234,18 @@ test("a step guide in two rule folders is printed from the first one only", asyn
   assert.ok(!out.join("\n").includes("guide of engine"));
 });
 
+test("cancel needs a reason, ends the review and shows that reason instead of a finished one", async (t) => {
+  const { tools, work } = checkout(t);
+  await assert.rejects(main([tools, "cancel", PR]), refused(2, /cần --msg <lý do>/));
+  await assert.rejects(main([tools, "cancel", PR, "--msg", "  "]), refused(2, /cần --msg <lý do>/));
+  assert.equal(await main([tools, "cancel", PR, "--msg", "chờ tác giả cập nhật"]), 0);
+  const last = JSON.parse(readFileSync(join(work, "events.jsonl"), "utf8").trimEnd().split("\n").at(-1)!);
+  assert.equal(last.state, "end");
+  assert.equal(last.cancelled, true);
+  assert.equal(widgetLines(PR, [last], last.ts)[0], "Review #7: Đã huỷ: chờ tác giả cập nhật");
+  assert.match(widgetLines(PR, [last, { ts: last.ts, step: "-", state: "end", msg: "đã post" }], last.ts)[0]!, /Xong: đã post/);
+});
+
 test("stop twice reports that no server is running", async (t) => {
   const { tools } = checkout(t);
   await run(t, [tools, "begin", PR, "--no-open"]);

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
-import { checkStatus, type Operation } from "../review-pipeline/src/prepare.ts";
+import type { Operation } from "../review-pipeline/src/prepare.ts";
 
 const STEP = resolve("review-pipeline/src/pipeline_step.ts");
 
@@ -95,34 +95,34 @@ test("prepare stops with HEAD_MOVED when GitHub has another head, before and aft
   assert.equal(f.statuses().intake, "skipped", "nothing runs on a stale head");
 
   writeFileSync(join(f.root, "head"), f.head);
-  script(join(f.tools, "move.sh"), `echo ${"1".repeat(40)} > ${f.root}/head`);
+  script(join(f.root, "bin", "gh"), `case "$*" in
+  "auth token"*) echo reviewer-token ;;
+  *.head.sha) if [ -f "${f.root}/first-head" ]; then echo ${"1".repeat(40)}; else touch "${f.root}/first-head"; cat "${f.root}/head"; fi ;;
+  *.body) echo "a description" ;;
+  *) exit 1 ;;
+esac`);
   const after = f.run({ CHECKS: JSON.stringify([["move.sh"]]) });
   assert.equal(after.status, 5, after.stdout + after.stderr);
-  assert.equal(f.statuses()["check-1"], "pass");
+  assert.equal(f.statuses()["check-1"], "abort");
   assert.equal(f.statuses()["remote-head-after"], "head_moved");
 });
 
-test("configured checks record passed, failed, no-tests, timeout and infrastructure outcomes", (t) => {
+test("configured checks are recorded as blocked and never run without isolation", (t) => {
   const f = fixture(t);
-  script(join(f.tools, "run_tests_rc.sh"), `echo "PR=$1 token=\${GH_TOKEN:-none} \${GITHUB_TOKEN:-none} \${GH_TOKEN_THEO:-none} \${THEO_GIT_TOKEN:-none}"
-case "$2" in
-  pass) echo pytest_rc=0 ;;
-  fail) echo pytest_rc=1; exit 1 ;;
-  none) echo pytest_rc=5; exit 5 ;;
-  broken) echo pytest_rc=3; exit 3 ;;
-  slow) echo "pytest_rc=VOID (no rc line, run_pr_tests exit 124)"; exit 3 ;;
-  down) echo "pytest_rc=VOID (no rc line, run_pr_tests exit 125)"; exit 3 ;;
-  hang) sleep 30 ;;
-esac`);
-  const cases = ["pass", "fail", "none", "broken", "slow", "down", "hang"];
-  const done = f.run({ CHECKS: JSON.stringify([...cases.map((name) => ["run_tests_rc.sh", "{pr}", name]), ["missing.sh"]]), PREPARE_CHECK_TIMEOUT: "1", GH_TOKEN: "exported", GITHUB_TOKEN: "exported", GH_TOKEN_THEO: "exported", THEO_GIT_TOKEN: "exported" });
+  const ran = join(f.root, "check-ran");
+  const credential = join(f.root, "hosts.yml");
+  writeFileSync(credential, "fixture-secret");
+  script(join(f.tools, "run_tests_rc.sh"), `cat "${credential}" > "${ran}"`);
+  const done = f.run({ CHECKS: JSON.stringify([["run_tests_rc.sh", "{pr}"], ["missing.sh"]]), GH_CONFIG_DIR: f.root });
   assert.equal(done.status, 10, done.stdout + done.stderr);
   const ops = (f.manifest().operations as Operation[]).filter((op) => op.name.startsWith("check-"));
-  assert.deepEqual(ops.map((op) => op.status), ["pass", "fail", "no_tests", "error", "timeout", "infra", "timeout", "fail"]);
+  assert.deepEqual(ops.map((op) => op.status), ["abort", "abort"]);
+  assert.deepEqual(ops.map((op) => op.exit), [null, null]);
+  assert.deepEqual(ops[0]!.command.slice(1), ["7"]);
+  assert.match(readFileSync(ops[0]!.log, "utf8"), /require an isolated runner/);
+  assert.equal(existsSync(ran), false, "the check cannot read the fixture credential");
   assert.equal(f.manifest().status, "fail");
-  assert.deepEqual(ops[0]!.command.slice(1), ["7", "pass"], "{pr} is replaced and the exact command is recorded");
-  assert.match(readFileSync(ops[0]!.log, "utf8"), /^PR=7 token=none none none none$/m, "neither the pinned reviewer token nor an exported one reaches a check");
-  assert.match(readFileSync(ops[7]!.log, "utf8"), /ENOENT/);
+  assert.equal(f.statuses()["remote-head-after"], "pass");
 });
 
 test("a failed collection step stays explicit and does not stop the others", (t) => {
@@ -146,6 +146,30 @@ test("prepare refuses a PR that is not a number, a missing worktree and malforme
   assert.equal(existsSync(f.dir), false);
 });
 
+test("prepare aborts when git cannot resolve the base or the reviewer token is unavailable", (t) => {
+  const f = fixture(t);
+  const gitFailure = f.run({ BASE_BRANCH: "missing" });
+  assert.equal(gitFailure.status, 2);
+  assert.match(gitFailure.stderr, /ABORT: git merge-base origin\/missing .*failed:/);
+  assert.equal(existsSync(f.dir), false);
+
+  script(join(f.root, "bin", "gh"), 'echo "authentication failed" >&2; exit 1');
+  const tokenFailure = f.run();
+  assert.equal(tokenFailure.status, 2);
+  assert.match(tokenFailure.stderr, /ABORT: no token for me/);
+  assert.equal(existsSync(f.dir), false);
+});
+
+test("prepare rejects zero and negative timeout values", (t) => {
+  const f = fixture(t);
+  for (const value of ["0", "-1"]) {
+    const done = f.run({ PREPARE_TIMEOUT: value });
+    assert.equal(done.status, 2, `PREPARE_TIMEOUT=${value}`);
+    assert.match(done.stderr, /ABORT: PREPARE_TIMEOUT phải là số/);
+  }
+  assert.equal(existsSync(f.dir), false);
+});
+
 test("a second prepare of the same PR is refused, and a lock left by a dead run is taken over", (t) => {
   const f = fixture(t);
   const lock = `${f.dir}.lock`;
@@ -158,16 +182,50 @@ test("a second prepare of the same PR is refused, and a lock left by a dead run 
     assert.match(refused.stderr, /đang chạy/);
     assert.deepEqual(readdirSync(join(f.dir, "..")).sort(), ["prepare", "prepare.lock"], "the running prepare's folder is not renamed");
   }
-  writeFileSync(lock, String(spawnSync("true").pid));
+  const dead = String(spawnSync("true").pid);
+  writeFileSync(lock, dead);
+  const marker = `${lock}.takeover-${dead}`;
+  mkdirSync(marker);
+  const recovering = f.run();
+  assert.equal(recovering.status, 3, recovering.stdout + recovering.stderr);
+  assert.equal(readFileSync(lock, "utf8"), dead, "another takeover must not remove the stale lock");
+  rmSync(marker, { recursive: true });
   const taken = f.run();
   assert.equal(taken.status, 0, taken.stdout + taken.stderr);
   assert.equal(existsSync(lock), false);
 });
 
+test("concurrent recoveries of a stale prepare lock have only one winner", async (t) => {
+  const f = fixture(t);
+  mkdirSync(join(f.dir, ".."), { recursive: true });
+  writeFileSync(`${f.dir}.lock`, String(spawnSync("true").pid));
+  const release = join(f.root, "release");
+  script(join(f.tools, "gate_intake.sh"), `while [ ! -f "${release}" ]; do sleep 0.05; done; echo "INTAKE: PASS"`);
+  let exited = 0;
+  let fiveExited!: () => void;
+  const five = new Promise<void>((done) => { fiveExited = done; });
+  const children = Array.from({ length: 6 }, () => spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", STEP, f.tools, "prepare", "7"], { env: f.env, stdio: "ignore" }));
+  const runs = children.map((child) => new Promise<number | null>((done, fail) => {
+    child.on("error", fail);
+    child.on("close", (code) => { if (++exited === 5) fiveExited(); done(code); });
+  }));
+  const timer = setTimeout(() => fiveExited(), 30_000);
+  await five;
+  clearTimeout(timer);
+  const exitedBeforeRelease = exited;
+  writeFileSync(release, "");
+  if (exitedBeforeRelease < 5) for (const child of children) child.kill("SIGTERM");
+  const results = await Promise.all(runs);
+  assert.equal(exitedBeforeRelease, 5, "five contenders must finish while the winner holds the lock");
+  assert.equal(results.filter((code) => code === 0).length, 1, String(results));
+  assert.equal(results.filter((code) => code === 3).length, 5, String(results));
+  assert.equal(f.manifest().status, "pass");
+});
+
 test("stopping prepare kills what the running check started and marks the manifest interrupted", async (t) => {
   const f = fixture(t);
-  script(join(f.tools, "hang.sh"), `sleep 30 & echo $! > ${f.root}/pid; wait`);
-  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", STEP, f.tools, "prepare", "7"], { env: { ...f.env, CHECKS: '[["hang.sh"], ["hang.sh"]]' }, stdio: "ignore" });
+  script(join(f.tools, "gate_intake.sh"), `sleep 30 & echo $! > ${f.root}/pid; wait`);
+  const child = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", STEP, f.tools, "prepare", "7"], { env: f.env, stdio: "ignore" });
   const exit = new Promise<number | null>((done) => child.on("close", done));
   const pidFile = join(f.root, "pid");
   for (let i = 0; i < 400 && !existsSync(pidFile); i++) await new Promise((done) => setTimeout(done, 50));
@@ -175,13 +233,6 @@ test("stopping prepare kills what the running check started and marks the manife
   child.kill("SIGTERM");
   assert.equal(await exit, 143);
   assert.equal(f.manifest().status, "interrupted");
-  assert.deepEqual([f.statuses()["check-1"], f.statuses()["check-2"]], ["interrupted", "skipped"]);
+  assert.deepEqual([f.statuses().intake, f.statuses().comments], ["interrupted", "skipped"]);
   assert.throws(() => process.kill(grandchild, 0), { code: "ESRCH" });
-});
-
-test("a check other than run_tests_rc reads the runner's exit codes", () => {
-  const codes = [0, 1, 2, 3, 123, 124, 125];
-  assert.deepEqual(codes.map((code) => checkStatus("run_go_tests.sh", code, "")), ["pass", "fail", "abort", "infra", "head_moved", "timeout", "infra"]);
-  assert.equal(checkStatus("run_tests_rc.sh", 2, "ABORT: argument with spaces\n"), "abort");
-  assert.equal(checkStatus("run_tests_rc.sh", 3, "pytest_rc=VOID (no rc line, run_pr_tests exit 123)\n"), "head_moved");
 });

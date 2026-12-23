@@ -435,7 +435,7 @@ export function readPolicy(rules: string[]): Policy {
       else if (key === "triggers" && value !== null && typeof value === "object" && !Array.isArray(value))
         policy.triggers = { ...policy.triggers, ...(value as Record<string, unknown>) };
       else if (key === "watchPaths" && typeof value === "string" && validPattern(value)) policy.watchPaths = value;
-      // Each check is a script of the assembled tools folder and its arguments, run without a shell by review_step action=prepare.
+      // Each check names a script and arguments; prepare records it as blocked until an isolated runner is available.
       else if (key === "checks" && Array.isArray(value) && value.every((check) => Array.isArray(check) && check.every((part) => typeof part === "string") && /^[\w.-]+$/.test(check[0] ?? "")))
         policy.checks = value as string[][];
       // "local" means the caller already runs in the cluster (the review agent's pod), where rv_k3s.sh talks to kubectl directly.
@@ -558,7 +558,7 @@ export function kickoff(repo: string, reviewer: string, rules: string[], pr: str
     `- Mọi lần gọi review_step phải kèm pr=${pr}: phiên này có thể đang chạy review PR khác song song.`,
     `- Trước mỗi bước gọi review_step action=start step=<NN> pr=${pr}: tool trả hướng dẫn của bước đó, đọc kỹ rồi làm đúng.`,
     "- Khi chuyển sang việc khác trong bước, gọi review_step action=note với một dòng ngắn để UI hiện bạn đang làm gì.",
-    `- Sau bước 00 có thể gọi review_step action=prepare pr=${pr} một lần: chạy intake, comment, diff, quét trigger và các check cấu hình sẵn (pipeline.json "checks"), ghi manifest và log vào reports/reviews/evidence/${pr}/prepare/. Đây chỉ là thu thập: gate của từng bước vẫn là kết luận, phần đọc ticket và comment vẫn là việc của bạn.`,
+    `- Sau bước 00 có thể gọi review_step action=prepare pr=${pr} một lần: chạy intake, comment, diff, quét trigger, ghi manifest và log vào reports/reviews/evidence/${pr}/prepare/. Các check cấu hình trong pipeline.json chưa chạy: manifest ghi abort cho đến khi có runner cô lập. Gate của từng bước vẫn là kết luận, phần đọc ticket và comment vẫn là việc của bạn.`,
     "- Hết bước gọi review_step action=done: tool tự chạy gate của bước, kết quả đó là kết luận, không tự khai pass. Gate đỏ thì sửa rồi gọi done lại.",
     ...ending,
   ].join("\n");
@@ -605,7 +605,7 @@ async function pipeline(
 
 export const MAX_OPEN = 10;
 
-// prepare runs the project's checks, each allowed an hour by the engine: the 15 minutes of a step would cut them off.
+// Prepare may run several collection operations, each with its own timeout.
 const PREPARE_MS = 4 * 3_600_000;
 
 class Refusal extends Error {
@@ -686,7 +686,7 @@ export default function (pi: ExtensionAPI): void {
       name: "review_step",
       label: "Review step",
       description:
-        "Report progress of a /review-pr run. start: begin a step and get its instructions. note: say what you are doing now. done: run that step's gate, whose verdict is final. end: finish the review. prepare: collect intake, comments, diff, trigger scans and the configured checks into a manifest, without passing any step. Several PRs can be open at once: pass pr to say which.",
+        "Report progress of a /review-pr run. start: begin a step and get its instructions. note: say what you are doing now. done: run that step's gate, whose verdict is final. end: finish the review. prepare: collect intake, comments, diff and trigger scans into a manifest, without passing any step; configured checks are recorded as blocked until an isolated runner is available. Several PRs can be open at once: pass pr to say which.",
       promptGuidelines: [
         "During a /review-pr run, call review_step at every step boundary so the live UI shows the current step.",
         "Pass pr=<PR number> on every review_step call; it is required when more than one review is open.",

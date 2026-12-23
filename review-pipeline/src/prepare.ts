@@ -6,7 +6,7 @@ import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import { alive, need, needReview, pinReviewer, run, scanner, Stop } from "./gates/shell.ts";
 
-export type Status = "pass" | "fail" | "abort" | "no_tests" | "timeout" | "head_moved" | "infra" | "error" | "skipped" | "interrupted";
+export type Status = "pass" | "fail" | "abort" | "timeout" | "head_moved" | "infra" | "skipped" | "interrupted";
 export type Operation = { name: string; command: string[]; status: Status; exit: number | null; startedAt: string; ms: number; log: string; artifacts: string[] };
 
 const HEAD_MOVED = 5;
@@ -28,20 +28,6 @@ function scriptStatus(code: number): Status {
   return "fail";
 }
 
-// run_tests_rc hands pytest's own code back, and 3 is both VOID and a pytest internal error: the log tells them apart.
-export function checkStatus(script: string, code: number, log: string): Status {
-  if (script !== "run_tests_rc.sh") return scriptStatus(code);
-  const voided = /^pytest_rc=VOID .*exit (\d+)\)/m.exec(log);
-  if (voided) {
-    const inner = scriptStatus(Number(voided[1]));
-    return inner === "head_moved" || inner === "timeout" ? inner : "infra";
-  }
-  if (code === 0) return "pass";
-  if (code === 1) return "fail";
-  if (code === 5) return "no_tests";
-  return code === 2 && !/^pytest_rc=/m.test(log) ? "abort" : "error";
-}
-
 function parseChecks(text: string | undefined): string[][] {
   if (!text) return [];
   let parsed: unknown;
@@ -56,7 +42,6 @@ function parseChecks(text: string | undefined): string[][] {
 }
 
 // One prepare per PR and checkout: a second run would rename the folder the first one is still writing into.
-// shortcut: two runs taking over the same dead lock at once can both pass, use an OS lock if that ever happens.
 function lockRun(file: string, pr: string): void {
   mkdirSync(dirname(file), { recursive: true });
   const take = () => writeFileSync(file, String(process.pid), { flag: "wx" });
@@ -64,11 +49,42 @@ function lockRun(file: string, pr: string): void {
     take();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const holder = Number(readFileSync(file, "utf8"));
+    let holder: number;
+    try {
+      holder = Number(readFileSync(file, "utf8"));
+    } catch (readError) {
+      if ((readError as NodeJS.ErrnoException).code !== "ENOENT") throw readError;
+      throw new Stop(`ABORT: prepare của #${pr} đang khôi phục lock`, 3);
+    }
     // An empty file is a holder between creating it and writing its pid.
     if (!holder || alive(holder)) throw new Stop(`ABORT: prepare của #${pr} đang chạy (pid ${holder || "?"}). Nếu không còn process nào, xoá ${file}`, 3);
-    rmSync(file, { force: true });
-    take();
+    const marker = `${file}.takeover-${holder}`;
+    // shortcut: if recovery is killed, the marker needs manual removal after checking no recovery is running.
+    try {
+      mkdirSync(marker);
+    } catch (markerError) {
+      if ((markerError as NodeJS.ErrnoException).code !== "EEXIST") throw markerError;
+      throw new Stop(`ABORT: prepare của #${pr} đang khôi phục lock ${marker}. Nếu không còn tiến trình khôi phục, xoá marker này.`, 3);
+    }
+    try {
+      let current: number;
+      try {
+        current = Number(readFileSync(file, "utf8"));
+      } catch (readError) {
+        if ((readError as NodeJS.ErrnoException).code !== "ENOENT") throw readError;
+        throw new Stop(`ABORT: prepare của #${pr} đang khôi phục lock`, 3);
+      }
+      if (current !== holder) throw new Stop(`ABORT: prepare của #${pr} đang chạy`, 3);
+      rmSync(file);
+      try {
+        take();
+      } catch (takeError) {
+        if ((takeError as NodeJS.ErrnoException).code !== "EEXIST") throw takeError;
+        throw new Stop(`ABORT: prepare của #${pr} đang chạy`, 3);
+      }
+    } finally {
+      rmSync(marker, { recursive: true });
+    }
   }
   process.once("exit", () => rmSync(file, { force: true }));
 }
@@ -77,13 +93,10 @@ export async function prepare(tools: string, pr: string): Promise<number> {
   if (!/^[0-9]+$/.test(pr)) throw new Stop(`ABORT: PR phải là số, không phải ${pr}`, 2);
   const { rv, repo } = needReview();
   delete process.env.WORK; // gate_intake records the head under WORK, which only step 00 may do
-  // A check runs code from the PR: it gets the agent's shell env, minus every GitHub token, taken before the reviewer token is pinned.
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GH|GITHUB)_\w*TOKEN|_GIT_TOKEN$/.test(key)));
   const wt = process.env.WT || `${rv}/.worktrees/${need("WT_PREFIX")}${pr}`;
   const baseBranch = process.env.BASE_BRANCH || "develop";
   const checks = parseChecks(process.env.CHECKS);
   const stepTimeout = seconds("PREPARE_TIMEOUT", 600);
-  const checkTimeout = seconds("PREPARE_CHECK_TIMEOUT", 3600); // above the runner's own lock wait (1800 s) and run limit (1500 s)
 
   if (!statSync(wt, { throwIfNoEntry: false })?.isDirectory()) {
     throw new Stop(`ABORT: worktree ${wt} chưa có. Tạo bằng: git -C ${rv} fetch origin +pull/${pr}/head:refs/remotes/pr/${pr} && git -C ${rv} worktree add ${wt} refs/remotes/pr/${pr}`, 2);
@@ -141,7 +154,7 @@ export async function prepare(tools: string, pr: string): Promise<number> {
   const operation = async (
     name: string,
     command: string[],
-    options: { artifact?: string; env?: NodeJS.ProcessEnv; timeout?: number; status?: (code: number, log: string) => Status } = {},
+    options: { artifact?: string; blocked?: string } = {},
   ): Promise<Operation> => {
     const log = join(dir, `${String(manifest.operations.length + 1).padStart(2, "0")}-${name}.log`);
     const artifact = options.artifact ? join(dir, options.artifact) : undefined;
@@ -153,19 +166,25 @@ export async function prepare(tools: string, pr: string): Promise<number> {
       save();
       return entry;
     }
+    if (options.blocked) {
+      writeFileSync(log, `${options.blocked}\n`);
+      entry.status = "abort";
+      save();
+      return entry;
+    }
     const started = Date.now();
     const out = openSync(artifact ?? log, "a");
     const err = openSync(log, "a");
     let timedOut = false;
     const code = await new Promise<number>((done) => {
-      const proc = spawn(command[0]!, command.slice(1), { env: options.env ?? process.env, detached: true, stdio: ["ignore", out, err] });
+      const proc = spawn(command[0]!, command.slice(1), { detached: true, stdio: ["ignore", out, err] });
       child = proc.pid;
       let hard: NodeJS.Timeout | undefined;
       const limit = setTimeout(() => {
         timedOut = true;
         killGroup(proc.pid!, "SIGTERM");
         hard = setTimeout(() => killGroup(proc.pid!, "SIGKILL"), 10_000);
-      }, options.timeout ?? stepTimeout);
+      }, stepTimeout);
       const finish = (status: number) => {
         clearTimeout(limit);
         clearTimeout(hard);
@@ -182,7 +201,7 @@ export async function prepare(tools: string, pr: string): Promise<number> {
     closeSync(err);
     entry.exit = code;
     entry.ms = Date.now() - started;
-    entry.status = stopped ? "interrupted" : timedOut ? "timeout" : (options.status ?? scriptStatus)(code, readFileSync(log, "utf8"));
+    entry.status = stopped ? "interrupted" : timedOut ? "timeout" : scriptStatus(code);
     if (entry.status === "head_moved") manifest.status = "head_moved";
     save();
     return entry;
@@ -218,7 +237,7 @@ export async function prepare(tools: string, pr: string): Promise<number> {
     await scan("scan_expected", "expected.tsv", [wt, base, head]);
     for (const [index, [script, ...args]] of checks.entries()) {
       const command = [join(tools, script!), ...args.map((arg) => arg.replaceAll("{pr}", pr))];
-      await operation(`check-${index + 1}`, command, { env: inherited, timeout: checkTimeout, status: (code, log) => checkStatus(script!, code, log) });
+      await operation(`check-${index + 1}`, command, { blocked: "ABORT: configured checks require an isolated runner; no check was executed" });
     }
     await headNow("remote-head-after");
   } finally {

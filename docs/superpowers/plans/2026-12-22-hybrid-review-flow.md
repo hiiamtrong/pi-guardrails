@@ -145,7 +145,7 @@ User decision (2026-12-22): commit each shippable increment. No push.
 
 - Gates, checks, step runner, pipeline UI, payload builder, post guard, board, Notion/XLSX readers, test runners, k3s driver, image builds and agent scripts are TypeScript. The old names stay as launchers because project steps and Plugboard call them. Commits `53fee08` to `30aab16` on `perf/review-test-pods`, not pushed.
 - Item 1 is met by refusal, not by per-run tool folders: while an open review uses the assembled tools folder, a review whose engine or overrides differ is refused, identical builds share it (`d1c9303`). The `tools/v2` link and overlay are gone (`9bc008b`), and a leftover `tools/v2/` in a rules folder is refused. No project on this machine has one.
-- Items 2 and 3 are `review_step action=prepare` (`4470b99`, `954af6b`): a manifest and one log per operation, the optional `checks` list of `pipeline.json`, no step passed.
+- Item 2 is `review_step action=prepare` (`4470b99`, `954af6b`): a manifest and one log per operation, with no step passed. Item 3 remains incomplete: the optional `checks` list is accepted but each check is blocked until a credential-isolated runner exists.
 - Item 4: the existing payload pin and post guard are kept, with one more regression for an unapproved payload (`8d00afb`). No webhook or scheduler was added.
 
 ### Kept in Python or Bash on purpose
@@ -157,11 +157,14 @@ User decision (2026-12-22): commit each shippable increment. No push.
 
 ### Review findings on prepare (fixed in `954af6b`)
 
-- A check inherited GitHub tokens already exported in the session. All `GH_*TOKEN`, `GITHUB_*TOKEN` and `*_GIT_TOKEN` variables are now removed. Not covered: in the agent pod a process of the same user can still read the `gh` `hosts.yml`, the PR's tests run in a separate pod.
+- A check could read GitHub credentials despite filtering environment variables: a configured script executes as the reviewer's user and can read `gh`'s credentials file before it delegates to any test pod. `prepare` now refuses to execute configured checks and records each as `abort`; the manifest fails. A credential-isolated runner remains outstanding.
 - A second `prepare` of the same PR renamed the folder the first was writing into. A per-PR lock now refuses it with exit 3.
 
 ### Not done, needs authorization or a decision
 
 - No real review run, so no token or latency figure is claimed.
 - The agent image was not rebuilt (deployment). The pod runs the tree baked into its image until then.
+- An isolated configured-check runner is not implemented. The existing k3s profiles for openim and op-console explicitly expose a privileged Docker-in-Docker daemon to PR code (`review-pipeline/k3s/profiles/{openim,op-console}.pod.yaml`); swag-server also exposes one. The first two profiles say their integration tests need Testcontainers. These profiles do not provide a boundary for untrusted PRs, and the existing configured scripts run on the reviewer host before they invoke them. Do not use them as proof of isolation. A restricted runner must either replace those tests' dependency on privileged Docker or use a separately isolated disposable host/VM with an explicit security policy; until then checks remain `abort`. No live cluster verification or deployment was performed.
+- Kiri 0.3.2 as that boundary was tried on 2026-12-23 with a fake secret and local images only. Testcontainers (Python 4.13.3: redis, postgres, ryuk) ran on the Kiri socket in 2.4 s. A container started through that socket read a file under `/Users`, so handing the socket to PR code is not a boundary. `kiri raw run` gave a guest with no `/Users`, only loopback and a discarded filesystem, but it does not start while the engine runs (the data disk is locked), takes no `-v`, forwards no stdin, and has no Docker inside: it cannot be the runner today. Kiri inside a k3s pod was not tried.
+- No project's `pipeline.json` on this machine names `checks`, so no runner was built. Decide whether to remove the key or build a runner when a project needs one.
 - The swag-server project's `reference/tools.md:92` still names `tools/slack_clip/copy_for_slack.sh`, removed in `47caba0`. The replacement is `slack-clip <draft.md>`. The file is outside this repo.

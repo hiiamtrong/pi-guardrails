@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -341,11 +342,33 @@ require("node:module").syncBuiltinESMExports();
         (bin_ / 'ssh').chmod(0o755)
         return {'PATH': f'{bin_}:{os.environ["PATH"]}', 'K3S_SSH': 'root@node'}
 
-    def test_secrets_refuses_success_when_a_key_the_jobs_need_is_missing(self):
-        env = {**self.fake_ssh(), 'HOME': str(self.root / 'home'), 'GH_TOKEN_THEO': 'token', 'GH_TOKEN_HARVEY': '', 'OPENCODE_API_KEY': ''}
-        result = run([str(HERE.parent / 'rv'), 'secrets'], env=env)
+    def test_secrets_refuses_a_bad_project_config_before_any_remote_write(self):
+        home = self.fixture()
+        config = home / '.pi/agent/review-pipeline/agent-projects.json'
+        env = {**self.fake_ssh(), 'HOME': str(home), 'OPENCODE_API_KEY': 'token'}
+        config.write_text(json.dumps({'p': {'repo': 'o/r', 'tokenVar': 'GH_TOKEN_UNKNOWN'}}))
+        result = run([str(HERE.parent / 'rv'), 'secrets'], env={**env, 'GH_TOKEN_UNKNOWN': 'token'})
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn('thiếu GH_TOKEN_HARVEY', result.stderr)
+        self.assertIn('tokenVar không được hỗ trợ', result.stderr)
+        self.assertFalse((self.root / 'ssh-calls').exists())
+        config.write_text('{')
+        result = run([str(HERE.parent / 'rv'), 'secrets'], env=env)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'ssh-calls').exists())
+
+    def test_secrets_updates_one_token_only_when_the_cluster_holds_the_others(self):
+        home = self.fixture()
+        (home / '.pi/agent/review-pipeline/agent-projects.json').write_text(json.dumps({'p': {'repo': 'o/r', 'tokenVar': 'GH_TOKEN_HARVEY'}}))
+        env = {**self.fake_ssh(), 'HOME': str(home), 'GH_TOKEN_THEO': 'token', 'GH_TOKEN_HARVEY': '', 'OPENCODE_API_KEY': ''}
+        held = self.root / 'held'
+        (self.root / 'ssh-bin/ssh').write_text(f'#!/bin/sh\ncase "$*" in *go-template*) cat "{held}" ;; esac\n')
+        for names, code in (('GH_TOKEN_HARVEY\nOPENCODE_API_KEY\n', 0), ('OPENCODE_API_KEY\n', 2), ('', 2)):
+            with self.subTest(names=names):
+                held.write_text(names)
+                result = run([str(HERE.parent / 'rv'), 'secrets'], env=env)
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                if code:
+                    self.assertRegex(result.stderr, 'cluster chưa có .*GH_TOKEN_HARVEY')
 
     def test_secrets_leaves_an_empty_value_out_of_the_patch(self):
         env = {**self.fake_ssh(), 'HOME': str(self.root / 'home'), 'GH_TOKEN_THEO': 'token', 'GH_TOKEN_HARVEY': 'token',
@@ -431,12 +454,11 @@ require("node:module").syncBuiltinESMExports();
                       '  "api user -q .login") echo "who-$GH_TOKEN" | tr a-z A-Z ;;\n  *) echo 42 ;;\nesac\n')
         gh.chmod(0o755)
         tokens = self.root / 'tokens.env'
-        tokens.write_text('THEO_GIT_TOKEN=abc\nOPENCODE_API_KEY=12345\n')
+        tokens.write_text('THEO_GIT_TOKEN=abc\nHARVEY_GIT_TOKEN=retired-token\nOPENCODE_API_KEY=12345\n')
         result = run([str(HERE.parent / 'rv'), 'check_tokens', str(tokens)], env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
             'GH_TOKEN_THEO  login=WHO-ABC scopes=[repo, gist] đọc swaglive/swag-server: 42',
-            'GH_TOKEN_HARVEY trống, chưa nạp',
             'CLAUDE_CODE_OAUTH_TOKEN trống (claude setup-token)',
             'OPENCODE_API_KEY có (5 ký tự)',
         ])
@@ -756,17 +778,69 @@ exit 0
                 f'Reviewed head: `{HEAD}`\n\n- Planned event: `APPROVE`\n\n**Body (EN, sẽ post):**\n\n{body}\n\n**Vì sao (x):**\n')
 
         write('shown')
-        self.assertEqual(self.post(env).returncode, 0)
+        refused = self.post(env, '--yes')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertFalse((self.root / 'calls.txt').exists())
+        dry = self.post(env)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn('shown', dry.stdout)
         pin = (self.root / 'post/9901.approved.sha256').read_text()
         write('never shown')
         refused = self.post(env, '--yes')
         self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
         self.assertFalse((self.root / 'calls.txt').exists())
         self.assertEqual((self.root / 'post/9901.approved.sha256').read_text(), pin, 'a refused payload is not pinned')
-        # A dry-run of an earlier round does not hold back the next one: the plugboard button sends --yes alone.
+        # A dry-run from an older head cannot approve the new head.
         (self.root / 'post/9901.preview').write_text(f'{OLD} 0')
-        sent = self.post(env, '--yes')
-        self.assertEqual(sent.returncode, 0, sent.stderr)
+        refused = self.post(env, '--yes')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertFalse((self.root / 'calls.txt').exists())
+
+    def test_failed_preview_output_invalidates_earlier_approval(self):
+        env = self.post_fixture()
+        self.assertEqual(self.post(env).returncode, 0)
+        preview = self.root / 'post/9901.preview'
+        self.assertTrue(preview.exists())
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        try:
+            result = subprocess.run(
+                ['node', '--experimental-strip-types', '--no-warnings', str(self.root / 'engine-src/agent/rvctl.ts'), str(HERE), 'post', POST_URL],
+                env={**os.environ, **env}, stdout=write_fd, stderr=subprocess.PIPE, text=True,
+            )
+        finally:
+            os.close(write_fd)
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(preview.exists())
+        self.assertFalse((self.root / 'shared-post/9901.lock').exists())
+        refused = self.post(env, '--yes')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertFalse((self.root / 'calls.txt').exists())
+
+    def test_a_large_preview_waits_for_a_slow_reader(self):
+        env = self.post_fixture()
+        (self.root / 'review/reports/reviews/tools/build_payload.py').write_text(
+            "import json, os, pathlib\n"
+            "post = pathlib.Path(os.environ['POST_DIR'])\n"
+            f"(post / '9901.review.json').write_text(json.dumps({{'commit_id': '{HEAD}', 'event': 'COMMENT', 'body': 'x' * 400000}}))\n")
+        self.post(env)
+        proc = subprocess.Popen(
+            ['node', '--experimental-strip-types', '--no-warnings', str(self.root / 'engine-src/agent/rvctl.ts'), str(HERE), 'post', POST_URL],
+            env={**os.environ, **env}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(1)
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn('x' * 400000, out)
+        self.assertTrue((self.root / 'post/9901.preview').exists())
+
+    def test_post_preview_is_bound_to_the_repository(self):
+        env = self.post_fixture()
+        self.assertEqual(self.post(env).returncode, 0)
+        pipeline_env = self.root / 'review/reports/reviews/tools/.pipeline-env'
+        pipeline_env.write_text('REPO=other/repo\nREVIEWER=me\n')
+        refused = self.post(env, '--yes')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertFalse((self.root / 'calls.txt').exists())
 
     def test_post_is_a_dry_run_until_yes_is_given_in_the_button_position(self):
         env = self.post_fixture()
@@ -782,6 +856,7 @@ exit 0
 
     def test_post_stopped_before_sending_sends_nothing_and_releases_the_lock(self):
         env = self.post_fixture()
+        self.assertEqual(self.post(env).returncode, 0)
         seen = self.root / 'review/reports/reviews/tools/seen_from_table.py'
         seen.write_text('import os, signal\nos.kill(os.getppid(), signal.SIGTERM)\n')
         sent = self.post(env, '--yes')
@@ -805,6 +880,7 @@ exit 0
 
     def test_post_allows_a_review_on_an_older_head(self):
         env = self.post_fixture(reviews=[{'user': {'login': 'me'}, 'commit_id': OLD, 'state': 'APPROVED', 'id': 5}])
+        self.assertEqual(self.post(env).returncode, 0)
         sent = self.post(env, '--yes')
         self.assertEqual(sent.returncode, 0, sent.stderr)
         self.assertEqual((self.root / 'calls.txt').read_text(), 'SENT\n')

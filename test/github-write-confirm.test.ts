@@ -455,11 +455,11 @@ test("confirms mutating ctx_execute GitHub commands", async () => {
 
 test("permits statically read-only ctx_execute GitHub subprocesses", async () => {
     for (const code of [
-        "execFileSync('gh', ['pr', 'list', '--repo', 'swaglive/swag-op-console-server'])",
+        "execFileSync('gh', ['pr', 'list', '--repo', 'swaglive/example-service'])",
         "execSync('gh pr view 12')",
         `import subprocess, json
 p = subprocess.run(
-    ['gh', 'pr', 'list', '--repo', 'swaglive/swag-op-console-server', '--state', 'open', '--limit', '100', '--json', 'number,title,headRefName'],
+    ['gh', 'pr', 'list', '--repo', 'swaglive/example-service', '--state', 'open', '--limit', '100', '--json', 'number,title,headRefName'],
     capture_output=True,
     text=True,
 )

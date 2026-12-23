@@ -108,14 +108,22 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
       // Read from the environment and sent on stdin, so a token never shows in a process list or in shell history.
       // A merge patch adds or replaces the keys it carries and leaves the others alone. `kubectl apply` would delete the keys this call
       // omits, and updating one token has silently removed another (twice). An empty value is left out for the same reason.
+      // Reject unsupported project configuration before making a remote write.
+      const projectTokens = projects().map(([, project]) => project.tokenVar).filter(Boolean);
+      const unsupported = projectTokens.find((key) => !SECRETS.includes(key));
+      if (unsupported) throw new Stop(`secrets: tokenVar không được hỗ trợ: ${unsupported}`, 2);
       must("ssh", ssh(`kubectl -n ${NS} get secret agent-secrets >/dev/null 2>&1 || kubectl -n ${NS} create secret generic agent-secrets >/dev/null`));
       const stringData = Object.fromEntries(SECRETS.filter((key) => env[key]).map((key) => [key, env[key]]));
       must("ssh", ssh(`kubectl -n ${NS} patch secret agent-secrets --type=merge --patch-file /dev/stdin`), { input: JSON.stringify({ stringData }) });
       const missing = SECRETS.filter((key) => key !== "CLAUDE_CODE_OAUTH_TOKEN" && !env[key]);
       if (missing.length) console.error(`secrets: bỏ qua (trống, key cũ giữ nguyên): ${missing.join(" ")}`);
-      // A missing GitHub or OpenCode key stops the first Job seconds later; say so now, where the human is looking.
-      const required = ["GH_TOKEN_THEO", "GH_TOKEN_HARVEY", "OPENCODE_API_KEY"].find((key) => !env[key]);
-      if (required) throw new Stop(`secrets: thiếu ${required}, Job của project dùng key đó sẽ ABORT`, 2);
+      const unchecked = ["OPENCODE_API_KEY", ...projectTokens].filter((key) => !env[key]);
+      if (unchecked.length) {
+        // Names only: the values stay on the node.
+        const held = lines(output("ssh", kc(["get", "secret", "agent-secrets", "-o", 'go-template={{range $k, $v := .data}}{{if $v}}{{$k}}{{"\\n"}}{{end}}{{end}}'])));
+        const absent = [...new Set(unchecked)].filter((key) => !held.includes(key));
+        if (absent.length) throw new Stop(`secrets: cluster chưa có ${absent.join(" ")}, Job cần key đó sẽ ABORT`, 2);
+      }
       return 0;
     }
     case "draft": {
@@ -210,20 +218,28 @@ export async function main([here, verb = "", ...args]: string[]): Promise<number
         const built = spawnSync(`${dir}/reports/reviews/tools/rv`, ["build_payload", pr], { cwd: dir, env: inside, stdio: ["ignore", "ignore", "inherit"] });
         if (built.status !== 0) throw new Stop("", 2);
         // What is shown and checked comes from the file that gets sent, not from a second reading of the draft.
-        const review = JSON.parse(readFileSync(payload, "utf8")) as { commit_id?: string; event?: string };
+        const payloadBytes = readFileSync(payload);
+        const review = JSON.parse(payloadBytes.toString("utf8")) as { commit_id?: string; event?: string };
         if (review.commit_id !== head) throw new Stop(`payload ghi commit ${review.commit_id}, khác head đã kiểm ${head}: không post`, 2);
         const event = review.event ?? "";
-        const hash = createHash("sha256").update(readFileSync(payload)).digest("hex");
-        // --yes sends what the last dry-run of this head showed. With none (the Plugboard button sends --yes alone) it posts.
+        const hash = createHash("sha256").update(payloadBytes).digest("hex");
+        // Only the exact payload displayed by a dry-run for this head may be sent.
         const preview = `${postDir}/${pr}.preview`;
         const seen = isFile(preview) ? readFileSync(preview, "utf8") : "";
-        if (args.includes("--yes") && seen.startsWith(`${head} `) && seen !== `${head} ${hash}`) throw new Stop("payload khác bản đã xem ở dry-run: chạy lại post không có --yes để xem rồi mới gửi", 2);
+        const approval = JSON.stringify([repo, pr, head, hash]);
+        if (args.includes("--yes") && seen !== approval) throw new Stop("chưa có dry-run phù hợp với payload và head hiện tại: chạy lại post không có --yes để xem rồi mới gửi", 2);
         writeFileSync(`${postDir}/${pr}.approved.sha256`, `${hash}  ${payload}\n`);
         writeFileSync(`${postDir}/${pr}.seen`, must(`${dir}/reports/reviews/tools/rv`, ["seen_from_table", draft], { cwd: dir, env: inside, stdio: ["ignore", "pipe", "inherit"] }).stdout);
         // --yes can sit in any position: the Plugboard button sends it right after the URL, a shell user after the PR number.
         if (!args.includes("--yes")) {
-          writeFileSync(preview, `${head} ${hash}`);
-          console.log(`post: dry-run (thêm --yes để gửi), payload ${statSync(payload).size} bytes, event ${event}, head ${head}`);
+          rmSync(preview, { force: true });
+          const display = `post: dry-run (thêm --yes để gửi), payload ${payloadBytes.length} bytes, event ${event}, head ${head}\n${payloadBytes.toString("utf8")}\n`;
+          // A closed pipe also emits "error": without a listener it would kill the process before the lock is released.
+          await new Promise<void>((done, fail) => {
+            process.stdout.once("error", fail);
+            process.stdout.write(display, (error) => (error ? fail(error) : done()));
+          });
+          writeFileSync(preview, approval);
           return 0;
         }
         await interrupted();

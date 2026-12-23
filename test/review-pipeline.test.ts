@@ -367,13 +367,13 @@ test("readPolicy merges the triggers vocabulary key by key and takes only an obj
 });
 
 test("/review-pr exports the policy to the pipeline, always keeps intake, and defaults the worktree prefix to the repo name", async () => {
-  const f = repo("https://github.com/swaglive/swag-op-console-server.git");
+  const f = repo("https://github.com/swaglive/example-service.git");
   const { commands, ctx, handlers } = setup();
-  await commands["review-pr"]("https://github.com/swaglive/swag-op-console-server/pull/1076", ctx(f.root));
-  assert.equal(readFileSync(join(f.work, "policy.txt"), "utf8"), "swag-op-console-server-pr- - - - - - - - -\n");
+  await commands["review-pr"]("https://github.com/swaglive/example-service/pull/1076", ctx(f.root));
+  assert.equal(readFileSync(join(f.work, "policy.txt"), "utf8"), "example-service-pr- - - - - - - - -\n");
   handlers.session_shutdown();
   writeFileSync(join(projectRulesDir(f.root), "pipeline.json"), JSON.stringify({ worktreePrefix: "swag-op-pr-", gates: ["02", "06"], impactSections: 9, draftCheck: "check_draft_opc.py", authorPattern: "^acme-", baseBranch: "main", k3sHost: "root@k3s.example.ts.net", triggers: { cross: "(a|b)", flag: "x" }, watchPaths: "^(db/|deploy/)" }));
-  await commands["review-pr"]("https://github.com/swaglive/swag-op-console-server/pull/1076", ctx(f.root));
+  await commands["review-pr"]("https://github.com/swaglive/example-service/pull/1076", ctx(f.root));
   assert.equal(readFileSync(join(f.work, "policy.txt"), "utf8"), "swag-op-pr- 00 02 06 9 check_draft_opc.py ^acme- main root@k3s.example.ts.net {\"cross\":\"(a|b)\",\"flag\":\"x\"} ^(db/|deploy/)\n");
   handlers.session_shutdown();
 });
@@ -487,22 +487,22 @@ test("/review-pr refuses a checkout without a handbook, a reviewer or a free too
 test("repoOf reads owner/name from https, scp-style host aliases and ssh remotes, and nothing else", () => {
   assert.equal(repoOf("https://github.com/swaglive/swag-server.git"), "swaglive/swag-server");
   assert.equal(repoOf("https://github.com/swaglive/swag-server"), "swaglive/swag-server");
-  assert.equal(repoOf("git@github-harvey:swaglive/swag-op-console-server.git\n"), "swaglive/swag-op-console-server");
+  assert.equal(repoOf("git@github-harvey:swaglive/example-service.git\n"), "swaglive/example-service");
   assert.equal(repoOf("ssh://git@github.com/swaglive/swag-openim.git"), "swaglive/swag-openim");
   assert.equal(repoOf(""), undefined);
   assert.equal(repoOf("not-a-remote"), undefined);
 });
 
 test("/review-pr works in the review checkout of another repo and hands that repo to the pipeline", async () => {
-  const { root, work } = repo("git@github-harvey:swaglive/swag-op-console-server.git", { reviewer: "Sotatek-HarveyTran", handbook: "AGENTS.md" });
+  const { root, work } = repo("git@github-harvey:swaglive/example-service.git", { reviewer: "Sotatek-HarveyTran", handbook: "AGENTS.md" });
   const { commands, notes, sent, tools, ctx, handlers } = setup();
-  await commands["review-pr"]("https://github.com/SwagLive/swag-op-console-server/pull/1077", ctx(root));
+  await commands["review-pr"]("https://github.com/SwagLive/example-service/pull/1077", ctx(root));
   assert.equal(sent.length, 1);
-  assert.match(sent[0], /swaglive\/swag-op-console-server #1077/);
-  assert.match(sent[0], /__REPO__ = swaglive\/swag-op-console-server và __REVIEWER__ = Sotatek-HarveyTran/);
-  assert.equal(readFileSync(join(work, "env.txt"), "utf8"), `swaglive/swag-op-console-server ${root} ${join(root, "AGENTS.md")} Sotatek-HarveyTran ${projectRulesDir(root)}\n`);
+  assert.match(sent[0], /swaglive\/example-service #1077/);
+  assert.match(sent[0], /__REPO__ = swaglive\/example-service và __REVIEWER__ = Sotatek-HarveyTran/);
+  assert.equal(readFileSync(join(work, "env.txt"), "utf8"), `swaglive/example-service ${root} ${join(root, "AGENTS.md")} Sotatek-HarveyTran ${projectRulesDir(root)}\n`);
   await tools.review_step!("id", { action: "note", step: "01", message: "x" });
-  assert.equal(readFileSync(join(work, "env.txt"), "utf8"), `swaglive/swag-op-console-server ${root} ${join(root, "AGENTS.md")} Sotatek-HarveyTran ${projectRulesDir(root)}\n`);
+  assert.equal(readFileSync(join(work, "env.txt"), "utf8"), `swaglive/example-service ${root} ${join(root, "AGENTS.md")} Sotatek-HarveyTran ${projectRulesDir(root)}\n`);
   assert.doesNotMatch(notes.join("\n"), /Review checkout này/);
   handlers.session_shutdown();
 });

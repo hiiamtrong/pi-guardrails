@@ -7,7 +7,7 @@ import { parseEnv } from "node:util";
 import { mainAsync, Stop } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
 
-const PRIVATE_REPOS = [["GH_TOKEN_THEO", "swaglive/swag-server"], ["GH_TOKEN_HARVEY", "swaglive/swag-op-console-server"]];
+const PRIVATE_REPOS = [["GH_TOKEN_THEO", "swaglive/swag-server"]];
 
 export async function main([here, named]: string[]): Promise<number> {
   let file = named || `${process.env.HOME}/.pi/agent/review-pipeline/agent-tokens.env`;

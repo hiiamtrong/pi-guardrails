@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -512,6 +512,13 @@ export function renderTimes(lines: string[], nowMs: number): string[] {
   return lines.map((line) => line.replace(/\{\{since:(\d+)\}\}/g, (_, since) => elapsed(nowMs / 1000 - Number(since))));
 }
 
+// OSC 8 link: terminals such as Orca open the file on click, others print the plain text.
+export function linkDraft(lines: string[], draft: string): string[] {
+  if (!existsSync(draft)) return lines;
+  const open = `\x1b]8;;${pathToFileURL(draft).href}\x1b\\`;
+  return lines.map((line) => line.replace(/^([^·] )(05 draft)/, `$1${open}$2\x1b]8;;\x1b\\`));
+}
+
 function idleMs(widgetPath: string): number {
   try {
     return Date.now() - statSync(join(dirname(widgetPath), "events.jsonl")).mtimeMs;
@@ -687,7 +694,8 @@ export default function (pi: ExtensionAPI): void {
     const tick = () => {
       const read = readWidget(current.widget);
       if (!read) return;
-      current.lines = renderTimes(withIdleWarning(read, idleMs(current.widget), current.pr), Date.now());
+      const draft = resolve(dirname(current.widget), "../../..", `${current.pr}.md`);
+      current.lines = linkDraft(renderTimes(withIdleWarning(read, idleMs(current.widget), current.pr), Date.now()), draft);
       render();
       if (current.lines[0].startsWith(`Review #${current.pr}: Xong`)) {
         current.finished = true;

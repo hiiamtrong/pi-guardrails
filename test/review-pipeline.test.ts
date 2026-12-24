@@ -10,7 +10,7 @@ import { schemaHash } from "../review-pipeline/src/runner/rv_k3s.ts";
 
 process.env.SWAG_REVIEW_PYTHON = "python3";
 
-const { parsePrLink, parseBegin, readPipelineEnv, activeFor, STEP_MS, repoOf, splitFlags, findRoot, handbookOf, assembleTools, claimProjectRules, renderTimes, readPolicy, ruleRoots, projectRulesDir, readWidget, kickoff, withIdleWarning, IDLE_MS, STALE_TOOLS_MS, POLL_MS, default: reviewPipeline } =
+const { parsePrLink, parseBegin, readPipelineEnv, activeFor, STEP_MS, repoOf, splitFlags, findRoot, handbookOf, assembleTools, claimProjectRules, renderTimes, linkDraft, readPolicy, ruleRoots, projectRulesDir, readWidget, kickoff, withIdleWarning, IDLE_MS, STALE_TOOLS_MS, POLL_MS, default: reviewPipeline } =
   await import(`../extensions/review-pipeline.ts?test=${Date.now()}`);
 
 const RV_LAUNCHER = fileURLToPath(new URL("../review-pipeline/rv", import.meta.url));
@@ -397,6 +397,16 @@ test("/review-pr stops with a clear message when pipeline.json is wrong, before 
   assert.equal(sent.length, 0);
   assert.match(notes[0], /pipeline\.json: khóa "gate" lạ/);
   assert.equal(existsSync(join(f.root, "reports")), false);
+});
+
+test("linkDraft makes the draft step clickable once it has started and the draft exists", () => {
+  const draft = new URL(import.meta.url).pathname;
+  const lines = ["\u261d 05 draft (8m33s)", "\u25b6 05 draft (3s)", "\u00b7 05 draft", "\u00b7 06 post"];
+  const out = linkDraft(lines, draft);
+  assert.equal(out[0], `\u261d \x1b]8;;file://${draft}\x1b\\05 draft\x1b]8;;\x1b\\ (8m33s)`);
+  assert.ok(out[1]!.includes("]8;;file://"));
+  assert.deepEqual(out.slice(2), lines.slice(2));
+  assert.deepEqual(linkDraft(lines, `${draft}.missing`), lines);
 });
 
 test("renderTimes turns the engine's since marks into the time that has passed, and leaves other text alone", () => {

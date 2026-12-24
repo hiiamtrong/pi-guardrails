@@ -398,7 +398,7 @@ One file: `node --experimental-strip-types --test test/session/idle-sleep.test.t
 
 ### Jev benchmark
 
-`bench/` holds 150 hand-labeled cases (50 per Jev-backed extension, not counting `secret-guard`, see below) and a runner that calls the real Jev API through each extension's own handler or `findGaps`:
+`bench/main/` holds 150 hand-labeled cases (50 per Jev-backed extension, not counting `secret-guard`, see below), and `bench/jev-bench.ts` calls the real Jev API through each extension's own handler or `findGaps`:
 
 ```bash
 node --experimental-strip-types bench/jev-bench.ts              # all three

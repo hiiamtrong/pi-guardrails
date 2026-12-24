@@ -14,7 +14,7 @@ type Handler = (event: unknown, ctx?: unknown) => any;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const flag = (name: string) => process.argv.find((arg) => arg.startsWith(`--${name}=`))?.split("=")[1];
-const [only, dataset = "."] = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
+const [only, dataset = "main"] = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
 const model = flag("model");
 const state = flag("state") ?? "small";
 const load = (name: string) => JSON.parse(readFileSync(join(here, dataset, name), "utf8"));

@@ -3,14 +3,12 @@ import os
 import pathlib
 import shutil
 import subprocess
-import sys
 import tarfile
 import tempfile
 import time
 import unittest
 
-HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+HERE = pathlib.Path(__file__).resolve().parents[3] / 'review-pipeline' / 'agent'
 
 
 def run(*args, env=None, **kwargs):

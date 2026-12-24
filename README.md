@@ -236,7 +236,7 @@ The command builds `reports/reviews/tools` (rules and scripts address the tools 
 - **One flat engine.** `review-pipeline/rv <name> [args]` is the only entry point (the code is in `review-pipeline/src/`), and overrides go directly in a rules folder's `tools/`. A leftover `tools/v2/` there is refused: move its files up.
 - **Gates name what is missing.** Gate 00 stops with exit 2 when the PR worktree does not exist and prints the commands that create it (a gate never creates it). Asking for step 07 on a draft without the `- Trạng thái: **đã post` line fails with that reason instead of silently not running. `review_step action=end` is refused when step 06 has started or finished, whatever its verdict, and no step 07 has started since, because step 07 is what tells tools outside (Plugboard) that the review was posted; `action=cancel` still ends a review that will not be posted.
 - **Error ledger (`rv errors`).** When a gate, the test wrappers or the k3s runner give up, one line goes to `errors.jsonl` under `REVIEW_PIPELINE_HOME` (default `~/.pi/agent/review-pipeline/`), and a copy to `evidence/<PR>/gates/errors.jsonl`. `review-pipeline/rv errors` (or `reports/reviews/tools/rv errors`) counts them by code and by PR: `--since 24h|7d|<epoch>`, `--repo <name>`, `--json`, and `--all` to include content failures, which are hidden by default. `rv errors --import-events <review-checkout> --repo <name>` backfills from the `events.jsonl` files of earlier reviews and skips what is already recorded. `rv` needs Node 22.6 or newer.
-- The engine's tests: `python3.12 -m unittest discover -s review-pipeline -p 'test_*.py'`, and the same with `-s review-pipeline/agent` for the unattended agent. The ledger and `rv` tests are part of `npm test`.
+- The engine's tests: `npm run test:python` (needs Python 3.12), for the gates, the scanners and the unattended agent. `npm test` does not run them. The ledger and `rv` tests are part of `npm test`.
 
 With no `pipeline.json` the draft gate still runs swag-server's draft policy (release labels, the "Heads up" flag, trial blocks; `draftCheck` replaces it), but nothing is cross-service, only generic flag words fire, and the post guard has no watchlist: a new repo declares `triggers` and `watchPaths` before its first review. The base branch is `develop` unless `baseBranch` says otherwise.
 
@@ -386,7 +386,7 @@ While working on one part, run only its group. Run `npm test` before pushing, be
 
 | Changed | Command |
 |---|---|
-| `review-pipeline/`, `extensions/review-pipeline/`, `agents/` | `npm run test:review` |
+| `review-pipeline/`, `extensions/review-pipeline/`, `agents/` | `npm run test:review` and `npm run test:python` |
 | `extensions/guard/` | `npm run test:guard` |
 | `extensions/worktree/` | `npm run test:worktree` |
 | `extensions/session/` | `npm run test:session` |

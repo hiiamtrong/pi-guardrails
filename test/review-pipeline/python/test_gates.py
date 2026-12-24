@@ -11,7 +11,7 @@ import time
 import unittest
 import urllib.request
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(__file__).resolve().parents[3] / 'review-pipeline'
 NODE_DIR = pathlib.Path(str(shutil.which('node'))).parent
 HEAD = 'e008ae0769'
 OLD = '6cfa543ec1'
@@ -331,7 +331,6 @@ class ParallelNotes(unittest.TestCase):
 
 
 
-sys.path.insert(0, str(HERE))
 from ts_bridge import TsModule
 
 

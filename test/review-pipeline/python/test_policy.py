@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(__file__).resolve().parents[3] / 'review-pipeline'
 
 
 def step(rv, *args, **env):

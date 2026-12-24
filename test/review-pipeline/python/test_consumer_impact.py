@@ -1,5 +1,4 @@
 import json
-import os
 import pathlib
 import subprocess
 import tempfile
@@ -7,8 +6,7 @@ import shutil
 import unittest
 import sys
 
-HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+HERE = pathlib.Path(__file__).resolve().parents[3] / 'review-pipeline'
 from ts_bridge import TsModule
 
 NODE_DIR = pathlib.Path(str(shutil.which('node'))).parent

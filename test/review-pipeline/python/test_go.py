@@ -2,12 +2,10 @@ import json
 import os
 import pathlib
 import subprocess
-import sys
 import tempfile
 import unittest
 
-HERE = pathlib.Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+HERE = pathlib.Path(__file__).resolve().parents[3] / 'review-pipeline'
 from ts_bridge import TsModule
 # What swag-openim's pipeline.json declares: the engine itself names no service.
 OPENIM = {'crossByExt': {'.go': r'(SwagServerClient|swag_server|swagServer|send/validate|webhooks/(afterSend|sendFailed|shareFailed|shareDeliveryCompleted))'},

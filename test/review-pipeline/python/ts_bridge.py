@@ -5,7 +5,7 @@ import subprocess
 import sys
 from typing import Any
 
-HERE = pathlib.Path(__file__).resolve().parent
+HERE = pathlib.Path(__file__).resolve().parents[3] / 'review-pipeline'
 SCRIPT = '''
 const [file, name, args] = process.argv.slice(2);
 const module = await import(file);

@@ -1,4 +1,4 @@
-// The git work of run_review.ts, apart so that test_agent.py can drive it.
+// The git work of run_review.ts, apart so that test/review-pipeline/python/test_agent.py can drive it.
 import { spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, existsSync, openSync } from "node:fs";
 import { dirname } from "node:path";

@@ -8,13 +8,13 @@ import test from "node:test";
 const repoRoot = join(dirname(new URL(import.meta.url).pathname), "..", "..");
 
 // Files that are sourced, imported or filled in and copied, never run by name.
-const LIBRARIES = new Set(["review-pipeline/ts_bridge.py", "review-pipeline/post_guard.template.sh"]);
+const LIBRARIES = new Set(["review-pipeline/post_guard.template.sh"]);
 
 test("rv is the one command: executable, with a shebang, and no launcher script beside it", () => {
   const listing = execFileSync("git", ["ls-files", "-s", "review-pipeline"], { cwd: repoRoot, encoding: "utf8" });
   const entries = listing.split("\n").filter(Boolean).map((line) => line.split(/\s+/));
   const launchers = entries.map(([, , , path]) => path).filter((path) =>
-    /\.(sh|py)$/.test(path) && !path.split("/").pop()!.startsWith("test_") && !path.startsWith("review-pipeline/k3s/profiles/") && !LIBRARIES.has(path));
+    /\.(sh|py)$/.test(path) && !path.startsWith("review-pipeline/k3s/profiles/") && !LIBRARIES.has(path));
   assert.deepEqual(launchers, []);
   assert.equal(entries.find(([, , , path]) => path === "review-pipeline/rv")?.[0], "100755");
   assert.ok(readFileSync(join(repoRoot, "review-pipeline/rv"), "utf8").startsWith("#!"));

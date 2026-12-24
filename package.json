@@ -18,6 +18,7 @@
   "scripts": {
     "test": "node --experimental-strip-types --test \"test/**/*.test.ts\" \"packages/claude-memory/*.test.ts\" \"packages/mcp-bridge/*.test.mjs\" \"packages/quota/*.test.ts\"",
     "test:review": "node --experimental-strip-types --test \"test/review-pipeline/*.test.ts\"",
+    "test:python": "python3.12 test/review-pipeline/python/run_parallel.py",
     "test:guard": "node --experimental-strip-types --test \"test/guard/*.test.ts\"",
     "test:worktree": "node --experimental-strip-types --test \"test/worktree/*.test.ts\"",
     "test:session": "node --experimental-strip-types --test \"test/session/*.test.ts\"",

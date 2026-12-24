@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { engineDir } from "../../extensions/review-pipeline/review-pipeline.ts";
@@ -23,11 +23,12 @@ test("without an override the review extension finds the engine in this reposito
   }
 });
 
-test("the paths that settings and installed hooks name still lead to the moved files", async () => {
-  for (const [old, moved] of [["secret-guard", "guard/secret-guard"], ["auto-router", "session/auto-router"]]) {
-    assert.equal((await import(`../../extensions/${old}.ts`)).default, (await import(`../../extensions/${moved}.ts`)).default);
-  }
-  const hook = join(repoRoot, "extensions", "worktree-bootstrap-hook.mjs");
-  const run = spawnSync(process.execPath, [hook, "--sync-back", "--dry-run"], { cwd: "/", encoding: "utf8" });
+// Links, not files that re-export: Pi loads one real path once, so a second file would register the extension twice.
+test("the paths that settings and installed hooks name are links to the moved files", () => {
+  const real = (path: string) => realpathSync(join(repoRoot, "extensions", path));
+  assert.equal(real("secret-guard.ts"), real("guard/secret-guard.ts"));
+  assert.equal(real("auto-router.ts"), real("session/auto-router.ts"));
+  assert.equal(real("worktree-bootstrap-hook.mjs"), real("worktree/worktree-bootstrap-hook.mjs"));
+  const run = spawnSync(process.execPath, [join(repoRoot, "extensions", "worktree-bootstrap-hook.mjs"), "--sync-back", "--dry-run"], { cwd: "/", encoding: "utf8" });
   assert.match(run.stdout + run.stderr, /^worktree-bootstrap: /);
 });

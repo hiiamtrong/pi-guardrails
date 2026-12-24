@@ -9,5 +9,6 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["extensions/**/*.ts", "review-pipeline/src/**/*.ts", "test/**/*.ts", "bench/guards-bench.ts", "bench/fresh-bench.ts", "bench/jev-bench.ts", "bench/secret-guard-bench.ts", "bench/secret-guard-e2e.ts", "bench/payload-tap.ts", "bench/auto-memory-bench.ts"]
+  "include": ["extensions/**/*.ts", "review-pipeline/src/**/*.ts", "test/**/*.ts", "bench/guards-bench.ts", "bench/fresh-bench.ts", "bench/jev-bench.ts", "bench/secret-guard-bench.ts", "bench/secret-guard-e2e.ts", "bench/payload-tap.ts", "bench/auto-memory-bench.ts"],
+  "exclude": ["extensions/secret-guard.ts", "extensions/auto-router.ts"]
 }

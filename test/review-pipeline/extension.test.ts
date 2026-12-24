@@ -289,13 +289,12 @@ test("/review-pr stops with a clear message when pipeline.json is wrong, before 
   assert.equal(existsSync(join(f.root, "reports")), false);
 });
 
-test("linkDraft makes the draft step clickable once it has started and the draft exists", () => {
+test("linkDraft makes the draft step clickable once it has finished and the draft exists, not while an older draft may still be there", () => {
   const draft = new URL(import.meta.url).pathname;
   const lines = ["\u261d 05 draft (8m33s)", "\u25b6 05 draft (3s)", "\u00b7 05 draft", "\u00b7 06 post"];
   const out = linkDraft(lines, draft);
   assert.equal(out[0], `\u261d \x1b]8;;file://${draft}\x1b\\05 draft\x1b]8;;\x1b\\ (8m33s)`);
-  assert.ok(out[1]!.includes("]8;;file://"));
-  assert.deepEqual(out.slice(2), lines.slice(2));
+  assert.deepEqual(out.slice(1), lines.slice(1));
   assert.deepEqual(linkDraft(lines, `${draft}.missing`), lines);
 });
 

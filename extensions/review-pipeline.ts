@@ -516,7 +516,7 @@ export function renderTimes(lines: string[], nowMs: number): string[] {
 export function linkDraft(lines: string[], draft: string): string[] {
   if (!existsSync(draft)) return lines;
   const open = `\x1b]8;;${pathToFileURL(draft).href}\x1b\\`;
-  return lines.map((line) => line.replace(/^([^·] )(05 draft)/, `$1${open}$2\x1b]8;;\x1b\\`));
+  return lines.map((line) => line.replace(/^([^·▶] )(05 draft)/, `$1${open}$2\x1b]8;;\x1b\\`));
 }
 
 function idleMs(widgetPath: string): number {

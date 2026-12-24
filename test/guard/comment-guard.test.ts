@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 const { extractReviewCandidate, jevVerdict, default: commentGuard } = await import(
-  `../../extensions/comment-guard.ts?test=${Date.now()}`
+  `../../extensions/guard/comment-guard.ts?test=${Date.now()}`
 );
 
 const commented = `${"/".repeat(2)} Keep in sync with client_max_body_size in nginx.conf\nexport const MAX_UPLOAD_MB = 25;\n`;

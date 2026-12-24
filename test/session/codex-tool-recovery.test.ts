@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import recovery from "../../extensions/codex-tool-recovery.ts";
+import recovery from "../../extensions/session/codex-tool-recovery.ts";
 
 const model = "gpt-6.1-terra";
 const id = "toolu_01Vh89yfqoJGwpaX3Q5rM8R3";

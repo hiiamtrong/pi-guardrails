@@ -26,9 +26,9 @@ export const POLL_MS = 1000;
 const TOOLS = join("reports", "reviews", "tools");
 const HANDBOOKS = ["AGENTS.local.md", "AGENTS.md"];
 // The engine ships with this package; the review checkout only holds the project's rules.
-const ENGINE = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "review-pipeline");
+const ENGINE = join(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "..", "review-pipeline");
 
-function engineDir(): string {
+export function engineDir(): string {
   return process.env.REVIEW_PIPELINE_ENGINE ?? ENGINE;
 }
 

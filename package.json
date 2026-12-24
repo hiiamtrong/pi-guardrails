@@ -30,7 +30,7 @@
     "web-tree-sitter": "0.27.3"
   },
   "pi": {
-    "extensions": ["./extensions/comment-guard.ts", "./extensions/github-write-confirm.ts", "./extensions/github-identity-guard-required.ts", "./extensions/pr-review-archive.ts", "./extensions/worktree-bootstrap.ts", "./extensions/ponytail-review-on-settle.ts", "./extensions/test-gaps-on-settle.ts", "./extensions/review-pipeline.ts", "./extensions/compact-continue.ts", "./extensions/copy-blocks.ts", "./extensions/session-auto-name.ts", "./extensions/whoami.ts", "./extensions/auto-router.ts", "./extensions/codex-reasoning-recovery.ts", "./extensions/codex-tool-recovery.ts", "./extensions/idle-sleep.ts", "./packages/claude-memory/index.ts", "./extensions/secret-guard.ts", "./extensions/lazy-skills.ts", "./extensions/grep-symbol-annotate.ts"],
+    "extensions": ["./extensions/guard/comment-guard.ts", "./extensions/guard/github-write-confirm.ts", "./extensions/guard/github-identity-guard-required.ts", "./extensions/session/pr-review-archive.ts", "./extensions/worktree/worktree-bootstrap.ts", "./extensions/session/ponytail-review-on-settle.ts", "./extensions/session/test-gaps-on-settle.ts", "./extensions/review-pipeline/review-pipeline.ts", "./extensions/session/compact-continue.ts", "./extensions/session/copy-blocks.ts", "./extensions/session/session-auto-name.ts", "./extensions/session/whoami.ts", "./extensions/session/auto-router.ts", "./extensions/session/codex-reasoning-recovery.ts", "./extensions/session/codex-tool-recovery.ts", "./extensions/session/idle-sleep.ts", "./packages/claude-memory/index.ts", "./extensions/guard/secret-guard.ts", "./extensions/session/lazy-skills.ts", "./extensions/session/grep-symbol-annotate.ts"],
     "skills": ["./skills"]
   }
 }

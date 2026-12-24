@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 const { isTestFile, sourceFilesFor, errorPaths, findGaps, relevantSource, importsDefault, default: testGaps } = await import(
-  `../../extensions/test-gaps-on-settle.ts?test=${Date.now()}`
+  `../../extensions/session/test-gaps-on-settle.ts?test=${Date.now()}`
 );
 
 function project(files: Record<string, string>): string {

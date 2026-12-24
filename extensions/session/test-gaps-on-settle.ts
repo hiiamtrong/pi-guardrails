@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { askNoul, MAX_STATE_CHARS } from "./jev.ts";
+import { askNoul, MAX_STATE_CHARS } from "../shared/jev.ts";
 
 type ExtensionAPI = {
   on: (

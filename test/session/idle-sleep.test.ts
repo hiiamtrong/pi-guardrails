@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const mod = await import("../../extensions/idle-sleep.ts");
+const mod = await import("../../extensions/session/idle-sleep.ts");
 const { parseChildProcesses, reclaimable, pickReclaimable, default: idleSleep } = mod;
-type ChildProcess = import("../../extensions/idle-sleep.ts").ChildProcess;
+type ChildProcess = import("../../extensions/session/idle-sleep.ts").ChildProcess;
 
 // Columns as `/bin/ps -axo pid=,ppid=,command=` prints them, including the leading spaces the format pads with.
 const psOutput = [

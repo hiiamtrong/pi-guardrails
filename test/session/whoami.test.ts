@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import ext from "../../extensions/whoami.ts";
+import ext from "../../extensions/session/whoami.ts";
 import { encodeProjectPath } from "../../packages/claude-memory/memory.ts";
 
 const shortKey = (path: string) => path.replace(/\.md$/, ".short.md");

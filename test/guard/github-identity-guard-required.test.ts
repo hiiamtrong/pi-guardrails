@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 
 const { default: extension } = await import(
-  `../../extensions/github-identity-guard-required.ts?test=${Date.now()}`
+  `../../extensions/guard/github-identity-guard-required.ts?test=${Date.now()}`
 );
 
 type Handler = (

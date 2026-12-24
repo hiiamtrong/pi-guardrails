@@ -7,7 +7,7 @@ import test from "node:test";
 import { mkdtempSync } from "node:fs";
 
 const { default: extension } = await import(
-  `../../extensions/worktree-bootstrap.ts?integration=${Date.now()}`
+  `../../extensions/worktree/worktree-bootstrap.ts?integration=${Date.now()}`
 );
 
 test("copies configured ignored files into a new linked worktree", async () => {

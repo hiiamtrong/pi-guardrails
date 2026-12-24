@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 const module = await import(
-  `../../extensions/worktree-bootstrap.ts?test=${Date.now()}`
+  `../../extensions/worktree/worktree-bootstrap.ts?test=${Date.now()}`
 );
 
 test("parses per-repository worktree bootstrap settings", () => {

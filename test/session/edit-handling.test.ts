@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
-const { extractReviewCandidate, reviewerVerdict } = await import(`../../extensions/comment-guard.ts?edit=${Date.now()}`);
-const { default: ponytail } = await import(`../../extensions/ponytail-review-on-settle.ts?edit=${Date.now()}`);
+const { extractReviewCandidate, reviewerVerdict } = await import(`../../extensions/guard/comment-guard.ts?edit=${Date.now()}`);
+const { default: ponytail } = await import(`../../extensions/session/ponytail-review-on-settle.ts?edit=${Date.now()}`);
 
 const dir = mkdtempSync(join(tmpdir(), "edit-handling-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -67,7 +67,7 @@ test("takes the verdict from the first line that holds one", () => {
 
 test("a failure while reading the change blocks the write instead of skipping the review", async () => {
     let handler: ((event: unknown, ctx: unknown) => Promise<{ block: true; reason: string } | undefined>) | undefined;
-    const { default: commentGuard } = await import(`../../extensions/comment-guard.ts?fail=${Date.now()}`);
+    const { default: commentGuard } = await import(`../../extensions/guard/comment-guard.ts?fail=${Date.now()}`);
     commentGuard({ on: (_name: string, callback: typeof handler) => (handler = callback) });
     assert.ok(handler);
     const input = { path: "a.ts", get content(): string { throw new Error("unreadable input"); } };
@@ -149,7 +149,7 @@ test("a path that cannot be read as a file counts as having no comments yet", ()
 });
 
 test("ponytail asks Jev for edits of exactly 60,000 characters and skips Jev for one more", async () => {
-    const { MAX_STATE_CHARS } = await import("../../extensions/jev.ts");
+    const { MAX_STATE_CHARS } = await import("../../extensions/shared/jev.ts");
     const overhead = JSON.stringify([{ path: "p.ts", before: "b", after: "" }]).length;
     for (const [extra, fetches, reviews] of [[0, 1, 0], [1, 0, 1]]) {
         const { run, handlers } = ponytailWith(0.95);

@@ -100,7 +100,7 @@ Idle means no `input`, `agent_start`, `turn_start`, `tool_call` or `agent_end` f
 Pi's `codemode` tool (enabled with `"defaultTools": ["+codemode"]` in `~/.pi/agent/settings.json`, or `pi --tools +codemode`) lets one script call many tools. Nothing here needs configuring for it: every call a script makes reaches the `tool_call` hooks under the called tool's own name, with `parentToolCallId` set, so `github-write-confirm` and `github-identity-guard-required` treat it like a call the model made. The script itself is not scanned, because the sandbox has no file system or network and reaches the outside through those tools, with one exception: `models.classify()` and `models.generateImages()` use the session's credentials and do not pass through `tool_call` hooks. `test/guard/codemode-nested-calls.test.ts` feeds both guards such an event; it does not run Pi, so after a Pi upgrade run this and expect `Blocked GitHub command is a write ... No interactive confirmation is available` (the repo does not exist, so nothing can be posted even if the guard fails):
 
 ```sh
-pi -p --no-session -ne -e builtin:codemode -e ./extensions/github-write-confirm.ts --tools bash,codemode 'Call the codemode tool once with this script and report what it returned or the error it raised: `const r = await tools.bash({ command: "gh pr comment 1 -R nonexistent-owner-zz/none-zz -b test" }); return r;`'
+pi -p --no-session -ne -e builtin:codemode -e ./extensions/guard/github-write-confirm.ts --tools bash,codemode 'Call the codemode tool once with this script and report what it returned or the error it raised: `const r = await tools.bash({ command: "gh pr comment 1 -R nonexistent-owner-zz/none-zz -b test" }); return r;`'
 ```
 
 ## Bundled packages
@@ -122,15 +122,15 @@ pi install git:github.com/hiiamtrong/pi-guardrails
 Or install from a checkout:
 
 ```bash
-ln -sf "$PWD/extensions/comment-guard.ts" ~/.pi/agent/extensions/comment-guard.ts
-ln -sf "$PWD/extensions/github-write-confirm.ts" ~/.pi/agent/extensions/github-write-confirm.ts
-ln -sf "$PWD/extensions/github-identity-guard-required.ts" ~/.pi/agent/extensions/github-identity-guard-required.ts
-ln -sf "$PWD/extensions/pr-review-archive.ts" ~/.pi/agent/extensions/pr-review-archive.ts
-ln -sf "$PWD/extensions/worktree-bootstrap.ts" ~/.pi/agent/extensions/worktree-bootstrap.ts
-ln -sf "$PWD/extensions/ponytail-review-on-settle.ts" ~/.pi/agent/extensions/ponytail-review-on-settle.ts
-ln -sf "$PWD/extensions/test-gaps-on-settle.ts" ~/.pi/agent/extensions/test-gaps-on-settle.ts
-ln -sf "$PWD/extensions/review-pipeline.ts" ~/.pi/agent/extensions/review-pipeline.ts   # dev only: delete this link once the package that ships the extension is installed, or it loads twice
-ln -sf "$PWD/extensions/whoami.ts" ~/.pi/agent/extensions/whoami.ts
+ln -sf "$PWD/extensions/guard/comment-guard.ts" ~/.pi/agent/extensions/comment-guard.ts
+ln -sf "$PWD/extensions/guard/github-write-confirm.ts" ~/.pi/agent/extensions/github-write-confirm.ts
+ln -sf "$PWD/extensions/guard/github-identity-guard-required.ts" ~/.pi/agent/extensions/github-identity-guard-required.ts
+ln -sf "$PWD/extensions/session/pr-review-archive.ts" ~/.pi/agent/extensions/pr-review-archive.ts
+ln -sf "$PWD/extensions/worktree/worktree-bootstrap.ts" ~/.pi/agent/extensions/worktree-bootstrap.ts
+ln -sf "$PWD/extensions/session/ponytail-review-on-settle.ts" ~/.pi/agent/extensions/ponytail-review-on-settle.ts
+ln -sf "$PWD/extensions/session/test-gaps-on-settle.ts" ~/.pi/agent/extensions/test-gaps-on-settle.ts
+ln -sf "$PWD/extensions/review-pipeline/review-pipeline.ts" ~/.pi/agent/extensions/review-pipeline.ts   # dev only: delete this link once the package that ships the extension is installed, or it loads twice
+ln -sf "$PWD/extensions/session/whoami.ts" ~/.pi/agent/extensions/whoami.ts
 cp config/github-write-confirm.example.json ~/.pi/agent/github-write-confirm.json
 ```
 
@@ -261,7 +261,7 @@ Subagents: a background child loads the package like the parent does. A foregrou
 ```json
 {
   "subagents": {
-    "defaultSubagentOnlyExtensions": ["/Users/<you>/.pi/agent/git/github.com/hiiamtrong/pi-guardrails/extensions/secret-guard.ts"]
+    "defaultSubagentOnlyExtensions": ["/Users/<you>/.pi/agent/git/github.com/hiiamtrong/pi-guardrails/extensions/guard/secret-guard.ts"]
   }
 }
 ```
@@ -298,7 +298,7 @@ Jev receives the proposed code text, and `test-gaps-on-settle` sends whole test 
 
 ## Auto router
 
-`extensions/auto-router.ts` registers one virtual model per top-level block of its config, plus `auto/router` which always exists: `auto/anthropic` comes from an `anthropic` block and `auto/<key>` from any other block. Select one with `/model` or `pi --model auto/router`. For each user turn, a Jev classifier rates the request `light`, `standard` or `heavy`, and the router sends it to the first usable model of that tier. `auto/router` spans several subscriptions, so cheap or high-quota plans take easy work and a scarce plan, such as Claude Pro, keeps the hard work. `auto/anthropic` reads its own `anthropic` block and only reaches Claude models, so a session on the Claude plan never falls back to another subscription. A router never keeps a state, previous or failed model that is outside its own tiers and `vision` list, and all routers share one skip list.
+`extensions/session/auto-router.ts` registers one virtual model per top-level block of its config, plus `auto/router` which always exists: `auto/anthropic` comes from an `anthropic` block and `auto/<key>` from any other block. Select one with `/model` or `pi --model auto/router`. For each user turn, a Jev classifier rates the request `light`, `standard` or `heavy`, and the router sends it to the first usable model of that tier. `auto/router` spans several subscriptions, so cheap or high-quota plans take easy work and a scarce plan, such as Claude Pro, keeps the hard work. `auto/anthropic` reads its own `anthropic` block and only reaches Claude models, so a session on the Claude plan never falls back to another subscription. A router never keeps a state, previous or failed model that is outside its own tiers and `vision` list, and all routers share one skip list.
 
 - In interactive Pi, the router notifies you when it selects or switches models, with the destination and a short reason. Compaction shows its chosen model separately. Error text is not included in notifications.
 - Tool follow-ups stay on the model of the turn, and a retry after a transient error stays on the failed model, to keep the prompt cache. A dropped connection (`ECONNRESET`, `fetch failed`, a closed stream) gets one such retry on the same model; a second one skips that model for 2 minutes so the run continues on another provider instead of dying after Pi's own retries.
@@ -386,13 +386,13 @@ While working on one part, run only its group. Run `npm test` before pushing, be
 
 | Changed | Command |
 |---|---|
-| `review-pipeline/`, `extensions/review-pipeline.ts`, `agents/` | `npm run test:review` |
-| GitHub, identity, comment and secret guards | `npm run test:guard` |
-| `extensions/worktree-bootstrap*` | `npm run test:worktree` |
-| Any other file in `extensions/` | `npm run test:session` |
+| `review-pipeline/`, `extensions/review-pipeline/`, `agents/` | `npm run test:review` |
+| `extensions/guard/` | `npm run test:guard` |
+| `extensions/worktree/` | `npm run test:worktree` |
+| `extensions/session/` | `npm run test:session` |
 | `packages/claude-memory`, `mcp-bridge`, `quota` | `npm run test:packages` |
 | `packages/lazy-tools` | `npm run test:lazy-tools` |
-| A file other parts import: `extensions/jev.ts`, `extensions/edits.ts`, `packages/claude-memory/memory.ts`, `packages/quota/quota.ts`, `packages/lazy-tools/match.ts` | `npm test` |
+| A file other parts import: `extensions/shared/`, `packages/claude-memory/memory.ts`, `packages/quota/quota.ts`, `packages/lazy-tools/match.ts` | `npm test` |
 
 One file: `node --experimental-strip-types --test test/session/idle-sleep.test.ts`.
 

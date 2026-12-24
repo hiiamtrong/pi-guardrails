@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import recovery from "../../extensions/codex-reasoning-recovery.ts";
+import recovery from "../../extensions/session/codex-reasoning-recovery.ts";
 
 const codex = { provider: "openai-codex", api: "openai-codex-responses" };
 

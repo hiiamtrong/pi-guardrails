@@ -36,7 +36,7 @@ process.env.PATH = `${fakeBin}:${originalPath ?? ""}`;
 process.env.PI_PR_REVIEW_ARCHIVE_DB = database;
 
 const { default: extension, sanitizeTerminal } = await import(
-  `../../extensions/pr-review-archive.ts?test=${Date.now()}`
+  `../../extensions/session/pr-review-archive.ts?test=${Date.now()}`
 );
 
 test.after(() => {

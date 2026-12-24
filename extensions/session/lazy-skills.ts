@@ -1,4 +1,4 @@
-import { findMatchingTools } from "../packages/lazy-tools/match.ts";
+import { findMatchingTools } from "../../packages/lazy-tools/match.ts";
 
 export type Skill = {
   name: string;

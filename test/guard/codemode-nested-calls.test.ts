@@ -20,8 +20,8 @@ process.env.PI_GITHUB_WRITE_CONFIRM_NOTIFY = "0";
 type Event = { toolName: string; toolCallId: string; parentToolCallId?: string; input: Record<string, unknown> };
 type Handler = (event: Event, ctx: Record<string, unknown>) => Promise<{ block: boolean; reason: string } | undefined> | { block: boolean; reason: string } | undefined;
 
-const { default: confirmExtension } = await import(`../../extensions/github-write-confirm.ts?test=${Date.now()}`);
-const { default: identityExtension } = await import(`../../extensions/github-identity-guard-required.ts?test=${Date.now()}`);
+const { default: confirmExtension } = await import(`../../extensions/guard/github-write-confirm.ts?test=${Date.now()}`);
+const { default: identityExtension } = await import(`../../extensions/guard/github-identity-guard-required.ts?test=${Date.now()}`);
 
 test.after(() => rmSync(configDir, { recursive: true, force: true }));
 

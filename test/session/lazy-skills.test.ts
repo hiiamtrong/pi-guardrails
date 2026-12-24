@@ -5,7 +5,7 @@ import lazySkills, {
   SKILL_GUIDELINES,
   formatSkillResult,
   type Skill,
-} from "../../extensions/lazy-skills.ts";
+} from "../../extensions/session/lazy-skills.ts";
 
 type Handler = (event: {
   systemPromptOptions: { skills: Skill[]; promptGuidelines: string[] };

@@ -33,7 +33,7 @@ export interface Row {
 // shortcut: 2000 characters keep a line near one 4 KiB page so a single O_APPEND write stays whole; multi-byte text can exceed it, revisit if lines tear.
 const MAX_MESSAGE = 2000;
 
-// Same rule as rulesHome() in extensions/review-pipeline.ts.
+// Same rule as rulesHome() in extensions/review-pipeline/review-pipeline.ts.
 export function ledgerFile(env: NodeJS.ProcessEnv = process.env): string {
   const home = env.REVIEW_PIPELINE_HOME || join(resolve(env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent")), "review-pipeline");
   return join(home, "errors.jsonl");

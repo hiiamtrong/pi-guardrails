@@ -38,7 +38,7 @@ const {
     guardedGitRuntimeAction,
     guardedGitTargets,
     hasGhAuthSwitchCommand,
-} = await import(`../../extensions/github-write-confirm.ts?test=${Date.now()}`);
+} = await import(`../../extensions/guard/github-write-confirm.ts?test=${Date.now()}`);
 
 test.after(() => rmSync(configDir, { recursive: true, force: true }));
 

@@ -27,7 +27,7 @@ process.env.PI_CODING_AGENT_DIR = join(dir, "default-profile");
 process.env.PI_AUTO_ROUTER_CONFIG = baseConfig;
 process.env.PI_AUTO_ROUTER_STATE = join(dir, "state.json");
 process.env.PI_QUOTA_AUTH = join(dir, "no-auth.json");
-const { default: ext, benchFor, classifyTier, loadConfig, upgradeRefs } = await import("../../extensions/auto-router.ts");
+const { default: ext, benchFor, classifyTier, loadConfig, upgradeRefs } = await import("../../extensions/session/auto-router.ts");
 
 type Def = {
   id: string;
@@ -997,7 +997,7 @@ test("a spent monthly plan is skipped for hours, so the run continues on the oth
 });
 
 // A separate process shares this test's profile, state file and config, so it behaves like a restart or a subagent.
-const extensionPath = join(import.meta.dirname, "..", "..", "extensions", "auto-router.ts");
+const extensionPath = join(import.meta.dirname, "..", "..", "extensions", "session", "auto-router.ts");
 const probeScript = (() => {
   const file = join(dir, "state-probe.ts");
   const extension = extensionPath;

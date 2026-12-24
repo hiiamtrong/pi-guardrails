@@ -16,6 +16,7 @@ import test from "node:test";
 const hookRunner = join(
   process.cwd(),
   "extensions",
+  "worktree",
   "worktree-bootstrap-hook.mjs",
 );
 

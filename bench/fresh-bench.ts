@@ -1,9 +1,9 @@
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import commentGuard from "../extensions/comment-guard.ts";
-import ponytailReview from "../extensions/ponytail-review-on-settle.ts";
-import { findGaps } from "../extensions/test-gaps-on-settle.ts";
+import commentGuard from "../extensions/guard/comment-guard.ts";
+import ponytailReview from "../extensions/session/ponytail-review-on-settle.ts";
+import { findGaps } from "../extensions/session/test-gaps-on-settle.ts";
 
 type Handler = (event: unknown, ctx?: unknown) => any;
 const [only] = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));

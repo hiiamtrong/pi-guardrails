@@ -14,9 +14,9 @@ const {
   default: ponytailReviewOnSettle,
 } =
   await import(
-    `../../extensions/ponytail-review-on-settle.ts?test=${Date.now()}`
+    `../../extensions/session/ponytail-review-on-settle.ts?test=${Date.now()}`
   );
-const { MAX_STATE_CHARS } = await import(`../../extensions/jev.ts?test=${Date.now()}`);
+const { MAX_STATE_CHARS } = await import(`../../extensions/shared/jev.ts?test=${Date.now()}`);
 const { agentRoot } = await import("../../packages/claude-memory/memory.ts");
 
 // The gate walks up looking for `.git`, so these fixtures are real directories.
@@ -97,9 +97,9 @@ test("tolerates events with a missing input, a missing path, or null edit entrie
 });
 
 test("counts code in any git tree and skips scratch, dependency and report directories", () => {
-  const source = join(project, "extensions", "whoami.ts");
+  const source = join(project, "extensions", "session", "whoami.ts");
   assert.equal(isReviewTarget(source, project), true);
-  assert.equal(isReviewTarget("extensions/whoami.ts", project), true);
+  assert.equal(isReviewTarget("extensions/session/whoami.ts", project), true);
   // Same file, session opened elsewhere: another repo's code is still reviewed.
   assert.equal(isReviewTarget(source, bare), true);
   assert.equal(isReviewTarget("/tmp/rv/19528/probe.py", project), false);
@@ -130,8 +130,8 @@ test("counts code in any git tree and skips scratch, dependency and report direc
     undefined,
   );
   assert.equal(
-    isReviewableEdit({ toolName: "edit", input: { path: "extensions/whoami.ts" } }, project),
-    "extensions/whoami.ts",
+    isReviewableEdit({ toolName: "edit", input: { path: "extensions/session/whoami.ts" } }, project),
+    "extensions/session/whoami.ts",
   );
 });
 

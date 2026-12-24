@@ -3,10 +3,10 @@ import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import commentGuard from "../extensions/comment-guard.ts";
-import ponytailReview from "../extensions/ponytail-review-on-settle.ts";
-import secretGuard, { JEV_SECRET } from "../extensions/secret-guard.ts";
-import { errorPaths, findGaps, relevantSource } from "../extensions/test-gaps-on-settle.ts";
+import commentGuard from "../extensions/guard/comment-guard.ts";
+import ponytailReview from "../extensions/session/ponytail-review-on-settle.ts";
+import secretGuard, { JEV_SECRET } from "../extensions/guard/secret-guard.ts";
+import { errorPaths, findGaps, relevantSource } from "../extensions/session/test-gaps-on-settle.ts";
 
 type Lines = string | string[];
 type Call = { ms: number; ok: boolean; cost: number; provider?: string; answers?: Record<string, { noul: number }> };
@@ -213,7 +213,7 @@ function filler(file: string): string {
   } else if (language === "go") {
     const goroot = execFileSync("go", ["env", "GOROOT"], { encoding: "utf8" }).trim();
     fillers.go = read(join(goroot, "src/strings/replace.go"));
-  } else fillers.ts = read(join(here, "../extensions/worktree-bootstrap.ts"), join(here, "../extensions/pr-review-archive.ts"));
+  } else fillers.ts = read(join(here, "../extensions/worktree/worktree-bootstrap.ts"), join(here, "../extensions/session/pr-review-archive.ts"));
   return fillers[language];
 }
 

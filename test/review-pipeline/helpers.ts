@@ -7,7 +7,7 @@ import { join } from "node:path";
 process.env.SWAG_REVIEW_PYTHON = "python3";
 
 export const { parsePrLink, parseBegin, readPipelineEnv, activeFor, STEP_MS, repoOf, splitFlags, findRoot, handbookOf, assembleTools, claimProjectRules, renderTimes, linkDraft, readPolicy, ruleRoots, projectRulesDir, readWidget, kickoff, withIdleWarning, IDLE_MS, STALE_TOOLS_MS, POLL_MS, default: reviewPipeline } =
-  await import(`../../extensions/review-pipeline.ts?test=${Date.now()}`);
+  await import(`../../extensions/review-pipeline/review-pipeline.ts?test=${Date.now()}`);
 
 export const RV_LAUNCHER = fileURLToPath(new URL("../../review-pipeline/rv", import.meta.url));
 

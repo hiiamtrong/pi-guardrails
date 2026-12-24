@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import ext from "../../extensions/copy-blocks.ts";
+import ext from "../../extensions/session/copy-blocks.ts";
 
 function load(branch: unknown[] = [], copy: (t: string) => Promise<void> = async () => {}) {
 	const h: Record<string, any> = {};

@@ -21,7 +21,7 @@ writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ test: { access: fake
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.BENCH_ENV_TOKEN = fakeEnv;
 process.env.TYPESAFE_API_KEY = "";
-const { loadKnownSecrets, redact, default: secretGuard } = await import("../extensions/secret-guard.ts");
+const { loadKnownSecrets, redact, default: secretGuard } = await import("../extensions/guard/secret-guard.ts");
 const fakeCwd = "/Users/example/Works/project-with-a-long-name";
 // PWD is in every real shell: it must never be treated as a credential.
 const known = loadKnownSecrets({ BENCH_ENV_TOKEN: fakeEnv, PWD: fakeCwd, OLDPWD: "/tmp/previous-directory" }, agentDir);

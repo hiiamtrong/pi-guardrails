@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const mod = await import(`../../extensions/grep-symbol-annotate.ts?test=${Date.now()}`);
+const mod = await import(`../../extensions/session/grep-symbol-annotate.ts?test=${Date.now()}`);
 const { Annotator, annotateSearchText, extractSymbols, singleFileTarget, default: grepSymbolAnnotate } = mod;
 
 const PY = `import os

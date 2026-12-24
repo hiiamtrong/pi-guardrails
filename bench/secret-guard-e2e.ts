@@ -112,7 +112,7 @@ function runCase(name: string): CaseResult {
     "--mode", "json", "--print", "--session-dir", sessionDir,
     "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
     "--tools", "read,bash", "--model", `bench-openrouter/${apiModel}`,
-    "-e", join(here, "../extensions/secret-guard.ts"),
+    "-e", join(here, "../extensions/guard/secret-guard.ts"),
   ];
   if (["payload", "env-output", "auth-file"].includes(name)) args.push("-e", join(here, "payload-tap.ts"));
   args.push(prompt);

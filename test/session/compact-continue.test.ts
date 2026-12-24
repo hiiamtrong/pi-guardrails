@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import ext from "../../extensions/compact-continue.ts";
+import ext from "../../extensions/session/compact-continue.ts";
 
 function load() {
 	const h: Record<string, (e: any) => any> = {};

@@ -2,8 +2,8 @@ import { execFileSync, spawn } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
-import { editsOf } from "./edits.ts";
-import { askNoul } from "./jev.ts";
+import { editsOf } from "../shared/edits.ts";
+import { askNoul } from "../shared/jev.ts";
 
 type ToolCallResult = { block: true; reason: string } | undefined;
 type ExtensionAPI = {

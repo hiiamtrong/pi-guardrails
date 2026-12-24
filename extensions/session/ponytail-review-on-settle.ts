@@ -2,9 +2,9 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { agentRoot, realpathOrResolve } from "../packages/claude-memory/memory.ts";
-import { editsOf } from "./edits.ts";
-import { askNoul, MAX_STATE_CHARS } from "./jev.ts";
+import { agentRoot, realpathOrResolve } from "../../packages/claude-memory/memory.ts";
+import { editsOf } from "../shared/edits.ts";
+import { askNoul, MAX_STATE_CHARS } from "../shared/jev.ts";
 
 type ExtensionAPI = {
 	on: (

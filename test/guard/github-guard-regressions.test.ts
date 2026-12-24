@@ -10,8 +10,8 @@ const configPath = join(dir, "config.json");
 writeFileSync(configPath, JSON.stringify({ writeAllowlist: ["hiiamtrong/allowed-repo"] }));
 process.env.PI_GITHUB_WRITE_CONFIRM_CONFIG = configPath;
 process.env.PI_GITHUB_WRITE_CONFIRM_NOTIFY = "0";
-const confirm = await import(`../../extensions/github-write-confirm.ts?regressions=${Date.now()}`);
-const identity = await import(`../../extensions/github-identity-guard-required.ts?regressions=${Date.now()}`);
+const confirm = await import(`../../extensions/guard/github-write-confirm.ts?regressions=${Date.now()}`);
+const identity = await import(`../../extensions/guard/github-identity-guard-required.ts?regressions=${Date.now()}`);
 
 after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -411,7 +411,7 @@ test("a missing or broken allowlist file falls back to asking", async () => {
         const file = join(dir, `config-${name}.json`);
         if (content !== undefined) writeFileSync(file, content);
         process.env.PI_GITHUB_WRITE_CONFIRM_CONFIG = file;
-        const fresh = await import(`../../extensions/github-write-confirm.ts?config=${name}-${Date.now()}`);
+        const fresh = await import(`../../extensions/guard/github-write-confirm.ts?config=${name}-${Date.now()}`);
         process.env.PI_GITHUB_WRITE_CONFIRM_CONFIG = saved;
         let handler: ((event: Event, ctx: unknown) => Promise<{ block: true } | undefined>) | undefined;
         fresh.default({ on: (_name: string, callback: typeof handler) => (handler = callback) });

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
-import { agentRoot, canonicalProjectRoot, encodeProjectPath } from "../packages/claude-memory/memory.ts";
+import { agentRoot, canonicalProjectRoot, encodeProjectPath } from "../../packages/claude-memory/memory.ts";
 
 type ExtensionContext = { cwd: string; ui?: { notify?: (message: string, level?: "info" | "warning" | "error") => void } };
 

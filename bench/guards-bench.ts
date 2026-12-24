@@ -8,8 +8,8 @@ const configPath = join(base, "write-confirm.json");
 writeFileSync(configPath, JSON.stringify({ writeAllowlist: ["hiiamtrong/allowed-repo"] }));
 process.env.PI_GITHUB_WRITE_CONFIRM_CONFIG = configPath;
 process.env.PI_GITHUB_WRITE_CONFIRM_NOTIFY = "0";
-const { default: writeConfirm } = await import("../extensions/github-write-confirm.ts");
-const { default: identityGuard } = await import("../extensions/github-identity-guard-required.ts");
+const { default: writeConfirm } = await import("../extensions/guard/github-write-confirm.ts");
+const { default: identityGuard } = await import("../extensions/guard/github-identity-guard-required.ts");
 
 type Event = { toolName: string; input: Record<string, unknown> };
 type Result = { block: true; reason: string } | undefined;

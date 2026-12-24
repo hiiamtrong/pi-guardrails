@@ -26,7 +26,7 @@ process.env.TYPESAFE_BASE_URL = "https://jev.test/api";
 // The hooks load known values from the process environment and PI_CODING_AGENT_DIR, so point both at the fixtures.
 process.env.PI_CODING_AGENT_DIR = agentDir;
 Object.assign(process.env, env);
-const mod = await import(`../../extensions/secret-guard.ts?test=${Date.now()}`);
+const mod = await import(`../../extensions/guard/secret-guard.ts?test=${Date.now()}`);
 const { loadKnownSecrets, redact, jevCandidates, describeShape, classifyWithJev, SECRET_PATTERNS, default: secretGuard } = mod;
 const known = loadKnownSecrets(env, agentDir);
 

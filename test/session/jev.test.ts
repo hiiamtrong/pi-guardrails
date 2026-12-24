@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const { askNoul } = await import(`../../extensions/jev.ts?test=${Date.now()}`);
+const { askNoul } = await import(`../../extensions/shared/jev.ts?test=${Date.now()}`);
 
 function mockFetch(status: number, body: unknown) {
   const calls: { url: string; init: RequestInit }[] = [];

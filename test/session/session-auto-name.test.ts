@@ -7,7 +7,7 @@ const configPath = join(mkdtempSync(join(tmpdir(), "san-")), "session-auto-name.
 const goodConfig = JSON.stringify({ endpoint: "http://endpoint.test/v1", secret: "test-secret" });
 writeFileSync(configPath, goodConfig);
 process.env.SESSION_AUTO_NAME_CONFIG = configPath;
-const { default: ext } = await import("../../extensions/session-auto-name.ts");
+const { default: ext } = await import("../../extensions/session/session-auto-name.ts");
 process.env.ORCA_TERMINAL_HANDLE = "term_x";
 const msg = (role: string, text: string) => ({ type: "message", message: { role, content: [{ type: "text", text }] } });
 const sleep = (ms = 30) => new Promise((r) => setTimeout(r, ms));

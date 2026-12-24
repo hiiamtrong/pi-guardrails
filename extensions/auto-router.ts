@@ -520,7 +520,7 @@ export default function (pi: ExtensionAPI) {
           type: "custom_message",
           customType: "auto-router-switch",
           display: true,
-          content: "The previous model hit its usage limit and is now skipped. Answer the user's last request.",
+          content: "The previous model is unavailable and is now skipped. Answer the user's last request.",
         },
       ],
     };

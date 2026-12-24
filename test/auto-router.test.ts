@@ -549,8 +549,10 @@ test("an ended subscription resumes the run on another plan and benches the prov
   const state = { tier: "standard", model: "opencode-go/kimi-k3.1-pro" };
   (handlers.turn_start as () => void)();
   await turnError("opencode-go", "kimi-k3.1-pro", error);
-  const settle = handlers.agent_before_settle as (event: unknown) => { continue: boolean } | undefined;
-  assert.equal(settle({ outcome: "error" })?.continue, true);
+  const settle = handlers.agent_before_settle as (event: unknown) => { continue: boolean; entries: { content: string }[] } | undefined;
+  const result = settle({ outcome: "error" });
+  assert.equal(result?.continue, true);
+  assert.equal(result?.entries[0].content, "The previous model is unavailable and is now skipped. Answer the user's last request.");
   const r = await def.route(req({ reason: "continuation", state }), ctx);
   assert.equal(r.model.provider, "claude-bridge");
   now += 6 * 60 * 60_000;
@@ -640,12 +642,14 @@ test("a plan-wide error only moves when another plan can take the turn", async (
 
   await withEnv("PI_AUTO_ROUTER_CONFIG", config, async () => {
     await withEnv("PI_AUTO_ROUTER_STATE", state, async () => {
-      const routed = await def.route(
-        req({ reason: "retry", failed: { model: first, message: { errorMessage: "usage limit reached" } } }),
-        makeCtx().ctx,
-      );
-      assert.equal(routed.model, first, "the sibling belongs to the same spent plan");
-      assert.deepEqual(Object.keys(JSON.parse(readFileSync(state, "utf8"))), [], "nothing is rested without another plan");
+      for (const errorMessage of ["usage limit reached", "The OpenCode Go subscription for this workspace has ended."]) {
+        const routed = await def.route(
+          req({ reason: "retry", failed: { model: first, message: { errorMessage } } }),
+          makeCtx().ctx,
+        );
+        assert.equal(routed.model, first, "the sibling belongs to the same spent plan");
+        assert.deepEqual(Object.keys(JSON.parse(readFileSync(state, "utf8"))), [], "nothing is rested without another plan");
+      }
     });
   });
 });

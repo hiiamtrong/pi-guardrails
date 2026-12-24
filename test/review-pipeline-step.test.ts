@@ -253,12 +253,14 @@ test("end is refused while a posted review has no step 07, which is what tells t
   const after = (...events: object[]) => writeFileSync(join(work, "events.jsonl"), events.map((e) => JSON.stringify({ ts: 1, msg: "", ...e }) + "\n").join(""));
   const posted = done("06", "manual");
   const start07 = { step: "07", state: "start" };
-  for (const events of [[posted], [done("06", "pass")], [posted, done("07", "fail")], [posted, start07, posted]]) {
+  // A post can succeed and step 06 still end red (PR merged) or never end (head moved), so starting 06 is enough to need 07.
+  const start06 = { step: "06", state: "start" };
+  for (const events of [[posted], [done("06", "pass")], [done("06", "fail")], [start06], [posted, done("07", "fail")], [posted, start07, posted]]) {
     after(...events);
     await assert.rejects(main([tools, "end", PR]), refused(2, /bước 07 chưa chạy/));
   }
   assert.equal(await main([tools, "cancel", PR, "--msg", "không post nữa"]), 0);
-  for (const events of [[posted, start07], [posted, done("07", "pass")], [done("06", "fail")], [done("05", "manual")]]) {
+  for (const events of [[posted, start07], [posted, done("07", "pass")], [done("05", "manual")]]) {
     after(...events);
     assert.equal((await run(t, [tools, "end", PR])).code, 0);
   }

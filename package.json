@@ -16,7 +16,12 @@
   },
   "keywords": ["pi-package", "pi-extension", "github", "security"],
   "scripts": {
-    "test": "node --experimental-strip-types --test \"test/*.test.ts\" \"packages/claude-memory/*.test.ts\" \"packages/mcp-bridge/*.test.mjs\" \"packages/quota/*.test.ts\"",
+    "test": "node --experimental-strip-types --test \"test/**/*.test.ts\" \"packages/claude-memory/*.test.ts\" \"packages/mcp-bridge/*.test.mjs\" \"packages/quota/*.test.ts\"",
+    "test:review": "node --experimental-strip-types --test \"test/review-pipeline/*.test.ts\"",
+    "test:guard": "node --experimental-strip-types --test \"test/guard/*.test.ts\"",
+    "test:worktree": "node --experimental-strip-types --test \"test/worktree/*.test.ts\"",
+    "test:session": "node --experimental-strip-types --test \"test/session/*.test.ts\"",
+    "test:packages": "node --experimental-strip-types --test \"packages/claude-memory/*.test.ts\" \"packages/mcp-bridge/*.test.mjs\" \"packages/quota/*.test.ts\"",
     "test:lazy-tools": "bun test packages/lazy-tools",
     "typecheck": "tsc --noEmit"
   },

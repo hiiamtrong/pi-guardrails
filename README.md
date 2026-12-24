@@ -97,7 +97,7 @@ Idle means no `input`, `agent_start`, `turn_start`, `tool_call` or `agent_end` f
 
 ## Codemode
 
-Pi's `codemode` tool (enabled with `"defaultTools": ["+codemode"]` in `~/.pi/agent/settings.json`, or `pi --tools +codemode`) lets one script call many tools. Nothing here needs configuring for it: every call a script makes reaches the `tool_call` hooks under the called tool's own name, with `parentToolCallId` set, so `github-write-confirm` and `github-identity-guard-required` treat it like a call the model made. The script itself is not scanned, because the sandbox has no file system or network and reaches the outside through those tools, with one exception: `models.classify()` and `models.generateImages()` use the session's credentials and do not pass through `tool_call` hooks. `test/codemode-nested-calls.test.ts` feeds both guards such an event; it does not run Pi, so after a Pi upgrade run this and expect `Blocked GitHub command is a write ... No interactive confirmation is available` (the repo does not exist, so nothing can be posted even if the guard fails):
+Pi's `codemode` tool (enabled with `"defaultTools": ["+codemode"]` in `~/.pi/agent/settings.json`, or `pi --tools +codemode`) lets one script call many tools. Nothing here needs configuring for it: every call a script makes reaches the `tool_call` hooks under the called tool's own name, with `parentToolCallId` set, so `github-write-confirm` and `github-identity-guard-required` treat it like a call the model made. The script itself is not scanned, because the sandbox has no file system or network and reaches the outside through those tools, with one exception: `models.classify()` and `models.generateImages()` use the session's credentials and do not pass through `tool_call` hooks. `test/guard/codemode-nested-calls.test.ts` feeds both guards such an event; it does not run Pi, so after a Pi upgrade run this and expect `Blocked GitHub command is a write ... No interactive confirmation is available` (the repo does not exist, so nothing can be posted even if the guard fails):
 
 ```sh
 pi -p --no-session -ne -e builtin:codemode -e ./extensions/github-write-confirm.ts --tools bash,codemode 'Call the codemode tool once with this script and report what it returned or the error it raised: `const r = await tools.bash({ command: "gh pr comment 1 -R nonexistent-owner-zz/none-zz -b test" }); return r;`'
@@ -381,6 +381,20 @@ npm install
 npm test
 npx tsc --noEmit
 ```
+
+While working on one part, run only its group. Run `npm test` before pushing, because a change can break tests of another group.
+
+| Changed | Command |
+|---|---|
+| `review-pipeline/`, `extensions/review-pipeline.ts`, `agents/` | `npm run test:review` |
+| GitHub, identity, comment and secret guards | `npm run test:guard` |
+| `extensions/worktree-bootstrap*` | `npm run test:worktree` |
+| Any other file in `extensions/` | `npm run test:session` |
+| `packages/claude-memory`, `mcp-bridge`, `quota` | `npm run test:packages` |
+| `packages/lazy-tools` | `npm run test:lazy-tools` |
+| A file other parts import: `extensions/jev.ts`, `extensions/edits.ts`, `packages/claude-memory/memory.ts`, `packages/quota/quota.ts`, `packages/lazy-tools/match.ts` | `npm test` |
+
+One file: `node --experimental-strip-types --test test/session/idle-sleep.test.ts`.
 
 ### Jev benchmark
 

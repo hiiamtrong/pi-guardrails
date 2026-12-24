@@ -246,6 +246,34 @@ test("cancel needs a reason, ends the review and shows that reason instead of a 
   assert.match(widgetLines(PR, [last, { ts: last.ts, step: "-", state: "end", msg: "đã post" }], last.ts)[0]!, /Xong: đã post/);
 });
 
+test("end is refused while a posted review has no step 07, which is what tells the outside it was posted", async (t) => {
+  const { tools, work } = checkout(t);
+  mkdirSync(work, { recursive: true });
+  const done = (step: string, verdict: string) => ({ step, state: "done", verdict });
+  const after = (...events: object[]) => writeFileSync(join(work, "events.jsonl"), events.map((e) => JSON.stringify({ ts: 1, msg: "", ...e }) + "\n").join(""));
+  const posted = done("06", "manual");
+  const start07 = { step: "07", state: "start" };
+  for (const events of [[posted], [done("06", "pass")], [posted, done("07", "fail")], [posted, start07, posted]]) {
+    after(...events);
+    await assert.rejects(main([tools, "end", PR]), refused(2, /bước 07 chưa chạy/));
+  }
+  assert.equal(await main([tools, "cancel", PR, "--msg", "không post nữa"]), 0);
+  for (const events of [[posted, start07], [posted, done("07", "pass")], [done("06", "fail")], [done("05", "manual")]]) {
+    after(...events);
+    assert.equal((await run(t, [tools, "end", PR])).code, 0);
+  }
+});
+
+test("a head that moved after the post blocks step 06 but not step 07, so the review can still end", async (t) => {
+  const { tools, work } = checkout(t);
+  mkdirSync(work, { recursive: true });
+  script(join(tools, "check_head.sh"), "exit 5");
+  writeFileSync(join(work, "events.jsonl"), JSON.stringify({ ts: 1, step: "06", state: "done", verdict: "manual", msg: "" }) + "\n");
+  await assert.rejects(main([tools, "start", PR, "06"]), (e: unknown) => e instanceof Stop && e.code === 5);
+  assert.equal((await run(t, [tools, "start", PR, "07"])).code, 0);
+  assert.equal((await run(t, [tools, "end", PR])).code, 0);
+});
+
 test("stop twice reports that no server is running", async (t) => {
   const { tools } = checkout(t);
   await run(t, [tools, "begin", PR, "--no-open"]);

@@ -209,7 +209,8 @@ function checkStep(step: string) {
 
 // Stops a step that would run on an older head than GitHub has now. Step 00 is how a review takes the new one.
 function headGuard(pr: string, step: string, work: string) {
-  if (step === "00") return;
+  // 07 reads back a review that is already posted and reports a moved head itself (after_post); stopping it would leave `end` refused.
+  if (step === "00" || step === "07") return;
   const r = spawnSync(join(tools, "rv"), ["check_head", pr], { env: { ...process.env, WORK: work }, encoding: "utf8", timeout: 60_000 });
   if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") return; // a gh that hangs says nothing about the head
   if (r.error) throw r.error;
@@ -333,7 +334,13 @@ function cmdStop(a: Args) {
   return 0;
 }
 
+// Step 06 ends `manual` whether or not the post happened, so tools outside (Plugboard reads these events) learn of it from step 07 alone.
 function cmdEnd(a: Args) {
+  const events = readEvents(join(workDir(a.pr), "events.jsonl"));
+  const posted = events.map((e) => e.step === "06" && e.state === "done" && e.verdict !== "fail").lastIndexOf(true);
+  const checked = events.slice(posted + 1).some((e) => e.step === "07" && (e.state === "start" || (e.state === "done" && e.verdict === "pass")));
+  if (posted >= 0 && !checked)
+    throw new Stop('rv pipeline_step end: bước 06 đã xong mà bước 07 chưa chạy, bên ngoài sẽ tưởng review chưa post. Đã post: thêm dòng "- Trạng thái: **đã post" vào draft rồi chạy bước 07. Không post: dùng action=cancel kèm lý do.', 2);
   emit(workDir(a.pr), a.pr, "-", "end", a.msg);
   console.log("ok");
 }

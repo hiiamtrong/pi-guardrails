@@ -1027,6 +1027,20 @@ function quotedArguments(value: string): string[] | undefined {
     : undefined;
 }
 
+// Whether `name` can only hold a repos/ path, which gh cannot read as an option: it appears exactly twice,
+// as the loop target over a literal list and in the gh argv, and nothing can rebind it behind our back.
+function boundToRepoPaths(code: string, name: string): boolean {
+  const label = String.raw`(?:"[\w-]*"|'[\w-]*')`;
+  const body = String.raw`repos\/(?:[\w./?=&%-]|\{[A-Za-z_]\w*\})*`;
+  const tuple = String.raw`\(\s*${label}\s*,\s*f?(?:"${body}"|'${body}')\s*\)`;
+  const loop = String.raw`^[ \t]*for\s+\w+\s*,\s*${name}\s+in\s*\[\s*(?:${tuple}\s*,\s*)*${tuple}\s*,?\s*\]\s*:`;
+  return (
+    code.match(new RegExp(String.raw`\b${name}\b`, "g"))?.length === 2 &&
+    !/\b(?:exec|eval|globals|locals|vars|__\w+__)\b|\bimport\s*\*/.test(code) &&
+    new RegExp(loop, "m").test(code)
+  );
+}
+
 function runtimeGhInvocations(code: string): ShellInvocation[] {
   const invocations: ShellInvocation[] = [];
   for (const match of code.matchAll(
@@ -1045,14 +1059,16 @@ function runtimeGhInvocations(code: string): ShellInvocation[] {
     let arguments_ = quotedArguments(match[3]);
     if (!arguments_) {
       // A single dynamic endpoint after -- cannot become a gh option.
-      const endpoint = match[3].match(/^([\s\S]*?),\s*[A-Za-z_]\w*\s*,?\s*$/);
+      const endpoint = match[3].match(/^([\s\S]*?),\s*([A-Za-z_]\w*)\s*,?\s*$/);
       const prefix = endpoint && quotedArguments(endpoint[1]);
       if (
         prefix &&
-        [
+        ([
           ["api", "--method", "GET", "--paginate", "--"],
           ["api", "--method", "GET", "--paginate", "--slurp", "--"],
-        ].some((safe) => safe.length === prefix.length && safe.every((arg, i) => arg === prefix[i]))
+        ].some((safe) => safe.length === prefix.length && safe.every((arg, i) => arg === prefix[i])) ||
+          // Without `--` the value could still be an option, so every value it can take must be visible.
+          (prefix.length === 2 && prefix[0] === "api" && prefix[1] === "--paginate" && boundToRepoPaths(code, endpoint[2])))
       )
         arguments_ = [...prefix, "repos/placeholder"];
     }

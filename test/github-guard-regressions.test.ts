@@ -116,6 +116,35 @@ for kind, url in [('inline', f'repos/{repo}/pulls/{pr}/comments?per_page=100'), 
     assert.equal(asks(call("'api', 'repos/o/r'", "executable='/tmp/not-gh'")), true);
 });
 
+test("permits a paginated read whose endpoint comes only from a literal list of repos/ paths", () => {
+    const script = (tuples: string, extra = "", args = "'api','--paginate',url") => ctx("python", `import subprocess,json,re,os
+repo='swaglive/swag-server'; pr=20192
+text=open('reports/reviews/20192.md').read()
+for kind,url in [${tuples}]:
+ r=subprocess.run(['gh',${args}],capture_output=True,text=True,check=True); data=json.loads(r.stdout)
+${extra}
+ for c in data:
+  ident=f'{kind}:{c["id"]}'
+  if ident not in text and c['user']['login']!='Sotatek-TheoNguyen2':
+   print(ident,c['user']['login'],c.get('state',''),c.get('path',''),c.get('created_at',''),'\\n',c.get('body',''), '\\n---')`);
+    const tuples = "('inline',f'repos/{repo}/pulls/{pr}/comments?per_page=100'),('review',f'repos/{repo}/pulls/{pr}/reviews?per_page=100'),('conv',f'repos/{repo}/issues/{pr}/comments?per_page=100')";
+    assert.equal(asks(script(tuples)), false);
+    for (const [name, event] of Object.entries({
+        flag: script("('x','-XDELETE')"),
+        oneFlag: script(`${tuples},('x','-XDELETE')`),
+        unknownStart: script("('x',f'{repo}/pulls')"),
+        expression: script("('x','repos/o/r' + suffix)"),
+        nameNotList: ctx("python", "import subprocess\nfor kind,url in items:\n subprocess.run(['gh','api','--paginate',url])"),
+        reassigned: script(tuples, " url='-XDELETE'"),
+        walrus: script(tuples, " print(url := '-XDELETE')"),
+        exec: script(tuples, " exec(code)"),
+        starImport: script(tuples, " from other import *"),
+        dunder: script(tuples, " sys.modules[__name__].__dict__.update(d)"),
+        post: script(tuples, "", "'api','--method','POST',url"),
+        secondWrite: script(tuples, " subprocess.run(['gh','pr','merge','1'])"),
+    })) assert.equal(asks(event), true, name);
+});
+
 test("treats the adapter proxy and gh-named tools as GitHub MCP calls", () => {
     assert.equal(asks({ toolName: "mcp", input: { server: "github", tool: "create_issue" } }), true);
     assert.equal(asks({ toolName: "mcp", input: { server: "github", tool: "get_issue" } }), false);

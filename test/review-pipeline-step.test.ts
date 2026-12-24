@@ -47,9 +47,10 @@ function checkout(t: TestContext) {
   const tools = join(rv, "tools");
   mkdirSync(tools);
   symlinkSync(resolve("review-pipeline/rv"), join(tools, "rv"));
-  const saved = { RV: process.env.RV, GATES: process.env.GATES };
+  const saved = { RV: process.env.RV, GATES: process.env.GATES, K3S_SSH: process.env.K3S_SSH };
   process.env.RV = rv;
   delete process.env.GATES;
+  delete process.env.K3S_SSH;
   const work = join(rv, "reports", "reviews", "evidence", PR, "gates");
   t.after(() => {
     // A test that fails before its own stop must not leave a UI server behind.
@@ -64,6 +65,7 @@ function checkout(t: TestContext) {
     process.env.RV = saved.RV;
     if (saved.GATES === undefined) delete process.env.GATES;
     else process.env.GATES = saved.GATES;
+    if (saved.K3S_SSH !== undefined) process.env.K3S_SSH = saved.K3S_SSH;
     rmSync(rv, { recursive: true, force: true });
   });
   return { rv, tools, work };
@@ -244,6 +246,16 @@ test("cancel needs a reason, ends the review and shows that reason instead of a 
   assert.equal(last.cancelled, true);
   assert.equal(widgetLines(PR, [last], last.ts)[0], "Review #7: Đã huỷ: chờ tác giả cập nhật");
   assert.match(widgetLines(PR, [last, { ts: last.ts, step: "-", state: "end", msg: "đã post" }], last.ts)[0]!, /Xong: đã post/);
+});
+
+test("end and cancel both ask for the PR's test pods to be released, a refused cancel does not", async (t) => {
+  const { rv, tools } = checkout(t);
+  const calls = join(rv, "k3s-calls");
+  script(join(tools, "k3s.sh"), `echo "$@" >> '${calls}'`);
+  await assert.rejects(main([tools, "cancel", PR]), refused(2, /cần --msg/));
+  await run(t, [tools, "end", PR]);
+  await run(t, [tools, "cancel", PR, "--msg", "stop"]);
+  assert.equal(readFileSync(calls, "utf8"), `release ${PR}\nrelease ${PR}\n`);
 });
 
 test("end is refused while a posted review has no step 07, which is what tells the outside it was posted", async (t) => {

@@ -334,6 +334,11 @@ function cmdStop(a: Args) {
   return 0;
 }
 
+// A kept test pod holds CPU on the node until its deadline. Best effort: spawnSync does not throw, so ending a review never fails on it.
+function releasePods(pr: string) {
+  spawnSync(join(tools, "rv"), ["k3s", "release", pr], { stdio: "ignore", timeout: 30_000 });
+}
+
 // Step 06 ends the same whether or not the post happened, or not at all, so tools outside (Plugboard) learn of it from step 07 alone.
 function cmdEnd(a: Args) {
   const events = readEvents(join(workDir(a.pr), "events.jsonl"));
@@ -342,6 +347,7 @@ function cmdEnd(a: Args) {
   if (posted >= 0 && !checked)
     throw new Stop('rv pipeline_step end: bước 06 đã chạy mà bước 07 chưa chạy, bên ngoài sẽ tưởng review chưa post. Đã post: thêm dòng "- Trạng thái: **đã post" vào draft rồi chạy bước 07. Không post: dùng action=cancel kèm lý do.', 2);
   emit(workDir(a.pr), a.pr, "-", "end", a.msg);
+  releasePods(a.pr);
   console.log("ok");
 }
 
@@ -349,6 +355,7 @@ function cmdEnd(a: Args) {
 function cmdCancel(a: Args) {
   if (!a.msg.trim()) throw new Stop("rv pipeline_step cancel: cần --msg <lý do>", 2);
   emit(workDir(a.pr), a.pr, "-", "end", a.msg, { cancelled: true });
+  releasePods(a.pr);
   console.log("ok");
 }
 

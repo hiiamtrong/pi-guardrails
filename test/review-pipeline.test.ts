@@ -1786,7 +1786,7 @@ function k3sNode(states: string[], name = "wt") {
   const run = (extraEnv: Record<string, string> = {}, pr = "19372", command = "echo hi") =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
       const child = spawn("sh", [join(engine, "rv"), "k3s", "run", "swag-server", pr, wt, command], {
-        env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: dir, NODE_DIR: dir, K3S_SSH: "root@node", REPO: "o/swag-server", RV_POLL: "1", REVIEW_PIPELINE_HOME: dir, ...extraEnv },
+        env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: dir, RV_LOCK_DIR: dir, NODE_DIR: dir, K3S_SSH: "root@node", REPO: "o/swag-server", RV_POLL: "1", REVIEW_PIPELINE_HOME: dir, ...extraEnv },
       });
       let stdout = "";
       let stderr = "";
@@ -1803,7 +1803,8 @@ function k3sNode(states: string[], name = "wt") {
 // sha256 of nothing: the test worktree has no alembic/versions, so that is the schema hash of every tree here
 const NO_SCHEMA = "e3b0c44298fc";
 // the kept pod and its lock carry this machine's short host name, as rv_k3s.sh computes it
-const HOST = execFileSync("hostname", ["-s"], { encoding: "utf8" }).trim().toLowerCase().replace(/[^a-z0-9]/g, "-").slice(0, 8);
+const NODE = execFileSync("hostname", ["-s"], { encoding: "utf8" }).trim().toLowerCase().replace(/[^a-z0-9]/g, "-");
+const HOST = NODE.length > 8 ? `${NODE.slice(0, 3)}-${createHash("sha256").update(NODE).digest("hex").slice(0, 4)}` : NODE;
 const KEEP = `rv-swag-server-19372-${HOST}-keep`;
 const LOCK = `rv-k3s-keep-swag-server-19372-${HOST}`;
 // the lock is a symlink to a pid, so existsSync (which follows it) says false either way

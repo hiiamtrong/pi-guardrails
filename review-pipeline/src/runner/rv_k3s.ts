@@ -1,7 +1,10 @@
 // rv_k3s.ts <k3s-dir> run <profile> <PR> <worktree> <command>, run as `rv k3s run ...`.
+// rv_k3s.ts <k3s-dir> release <PR>, run as `rv k3s release <PR>`: deletes that PR's kept pods of this machine that no run holds.
 // Runs <command> (a shell snippet) on a pod of its own on the k3s node: the PR's code and its databases live and die together, so two
 // reviews never share a database, a lock or a container. The reviewer's agent stays on this machine; only the test run goes to the node.
 //   queue:  the pod waits (Pending) until the node has room for it. Waiting is free: RV_QUEUE_WAIT (default 1200 s) only caps how long we are willing to wait, so a slot is found well inside an agent tool call.
+//           While it waits for room, kept pods of this machine that no run holds are deleted, oldest first, one at a time: each one reserves
+//           CPU until the node's deadline, so idle ones filled the node and reviews waited on each other. Not with K3S_SSH=local.
 //   setup:  starts databases, builds the schema. Capped by RV_SETUP_TIMEOUT (default 600 s).
 //   run:    <command> in the pod. RV_RUN_TIMEOUT (default 1500 s) starts only here, once the pod is ready and set up.
 //   kept:   the pod stays for the next run of the same PR from this machine (name rv-<profile>-<PR>-<host>-keep): a fresh pod cost 2 s to start, 1 s to ship the code and
@@ -44,7 +47,106 @@ export function schemaHash(wt: string, entries: string[]): string {
   return sha(Buffer.concat(files.sort(byBytes).map((path) => readFileSync(`${wt}/${path}`))));
 }
 
+const readLock = (path: string) => {
+  try {
+    return readlinkSync(path);
+  } catch {
+    return undefined;
+  }
+};
+
+const running = (pid: number) => {
+  if (!(pid > 0)) return false;
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+
+// One kept pod per tree, one run in it at a time: the lock is a link to our pid (symlink is atomic, as in run_pr_tests.ts), and a
+// lock whose pid is gone is taken over.
+// Only the maker of a takeover marker removes a stale lock, after reading it again: two that both saw its holder dead would
+// otherwise remove each other's new one.
+// shortcut: a process killed while it holds the marker leaves it, and that tree then gets throwaway pods until the marker is
+// removed. Expire markers by age if that ever happens.
+function takeLock(path: string): boolean {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      symlinkSync(String(process.pid), path);
+      return true;
+    } catch {
+      const holder = readLock(path);
+      if (holder === undefined) continue;
+      if (running(Number(holder))) return false;
+      const marker = `${path}.takeover-${holder}`;
+      try {
+        symlinkSync(String(process.pid), marker);
+      } catch {
+        return false;
+      }
+      try {
+        if (readLock(path) === holder) rmSync(path, { force: true });
+      } finally {
+        rmSync(marker, { force: true });
+      }
+    }
+  }
+  return false;
+}
+
+// Not TMPDIR: a lock says a pod is busy, so every session of this machine must see it, a sandboxed one included.
+const lockPath = (dir: string | undefined, tree: string) => `${dir || "/tmp"}/rv-k3s-keep-${tree}`;
+// Kept pod and lock carry this machine's name: two machines reviewing the same PR must not share a pod, and the lock is local.
+// A long name is hashed, not cut: two machines with the same first 8 letters would delete each other's idle-looking pods.
+const hostName = (given?: string) => {
+  const name = (given || spawnSync("hostname", ["-s"], { encoding: "utf8" }).stdout.trim()).toLowerCase().replace(/[^a-z0-9-]/g, "-");
+  return name.length > 8 ? `${name.slice(0, 3)}-${sha(name).slice(0, 4)}` : name;
+};
+
+type Kubectl = (args: string[]) => { status: number; out: string };
+
+// Deletes up to `limit` kept pods of this machine that no run holds, oldest first. A finished pod holds no CPU and keeps its log
+// for the sweep, so it is not listed. The pod's own lock is held while it goes, so no run
+// picks it up in between. `pr` is a number, or a pattern for any PR. Only for a caller whose locks cover every user of the pods.
+function dropIdle(kubectl: Kubectl, host: string, lockDir: string | undefined, pr: string, limit: number): number {
+  const names = kubectl(["get", "pods", "--field-selector=status.phase!=Failed,status.phase!=Succeeded", "--sort-by=.metadata.creationTimestamp", "-o", 'jsonpath={range .items[*]}{.metadata.name}{"\\n"}{end}']).out.split("\n");
+  const kept = new RegExp(`^rv-([a-z0-9-]+-${pr}-${host}(?:-[a-z0-9-]{1,12}-[0-9a-f]{8})?)-keep$`);
+  let dropped = 0;
+  for (const name of names) {
+    if (dropped >= limit) break;
+    const tree = kept.exec(name)?.[1];
+    if (!tree) continue;
+    const path = lockPath(lockDir, tree);
+    if (!takeLock(path)) continue;
+    if (kubectl(["delete", "pod", name, "--wait=false", "--grace-period=1"]).status === 0) {
+      console.error(`k3s: xoá pod đang rảnh ${name} để nhả chỗ`);
+      dropped++;
+    }
+    rmSync(path, { force: true });
+  }
+  return dropped;
+}
+
+// Best effort: a node that cannot be reached leaves the pods to their deadline.
+function release(pr: string): number {
+  const target = process.env.K3S_SSH;
+  if (!/^[0-9]+$/.test(pr)) {
+    console.error("usage: rv k3s release <PR>");
+    return 2;
+  }
+  if (!target || target === "local") return 0;
+  const ns = process.env.RV_NS || "review-env";
+  const kubectl: Kubectl = (args) => {
+    const done = spawnSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", target, `kubectl -n ${ns} ${args.map(quote).join(" ")}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+    return { status: statusOf(done), out: String(done.stdout ?? "") };
+  };
+  dropIdle(kubectl, hostName(process.env.RV_HOST), process.env.RV_LOCK_DIR, pr, Infinity);
+  return 0;
+}
+
 export async function main([here, ...argv]: string[]): Promise<number> {
+  if (argv[0] === "release") return release(argv[1] ?? "");
   const rvBin = process.env.RV_BIN || `${here}/../rv`;
   const [verb, profile = "", pr = "", tree = "", command = ""] = argv;
   // One ledger line for a run that ends 123 (head moved), 124 (timeout) or 125 (node or pod unusable).
@@ -153,8 +255,7 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     let lock = "";
     let reuse = false;
     let ready = false;
-    // Kept pod and lock carry this machine's name: two machines reviewing the same PR must not share a pod, and the lock is local.
-    const host = (env.RV_HOST || spawnSync("hostname", ["-s"], { encoding: "utf8" }).stdout.trim()).toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 8);
+    const host = hostName(env.RV_HOST);
     state.cleanup = (code) => {
       // A kept pod outlives the run only once it is set up and the run did not show it broken: a pod left behind before its setup
       // (the head moved while it queued) would be reused next time with empty databases.
@@ -182,25 +283,10 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     // A side tree of the PR (swag-pr-<N>-main, -mut, -trial) keeps a pod of its own: base and head must not share databases.
     let side = (new RegExp(`/swag-pr-${pr}-([^/]*)$`).exec(wt)?.[1] ?? "").toLowerCase().replace(/[^a-z0-9\n-]/g, "-").slice(0, 12);
     if (side) side = `${side}-${createHash("sha256").update(`${wt}\n`).digest("hex").slice(0, 8)}`;
-    // One kept pod per tree, one run in it at a time: the lock is a link to our pid (symlink is atomic, as in run_pr_tests.ts), and a
-    // lock whose pid is gone is taken over. Two runs started in the same instant (develop and trial, step 03) must not both get the pod.
+    // Two runs started in the same instant (develop and trial, step 03) must not both get the pod.
     if (!env.RV_FRESH_POD && pr !== "0") {
-      const path = `${env.TMPDIR || "/tmp"}/rv-k3s-keep-${profile}-${pr}-${host}${side ? `-${side}` : ""}`;
-      for (let attempt = 0; attempt < 2 && !lock; attempt++) {
-        try {
-          symlinkSync(String(process.pid), path);
-          lock = path;
-        } catch {
-          try {
-            const holder = Number(readlinkSync(path));
-            if (holder > 0) process.kill(holder, 0);
-            if (holder > 0) break;
-          } catch {
-            // the holder is gone, or there is no link to read
-          }
-          rmSync(path, { force: true });
-        }
-      }
+      const path = lockPath(env.RV_LOCK_DIR, `${profile}-${pr}-${host}${side ? `-${side}` : ""}`);
+      if (takeLock(path)) lock = path;
     }
     const schemaDirs = (env.RV_SCHEMA_DIRS ?? "").split(/\s+/).filter(Boolean);
     let schema = schemaDirs.length ? schemaHash(wt, schemaDirs) : "-";
@@ -252,6 +338,7 @@ done
       // Queue: Pending is the normal wait for room on the node; a pod that cannot start for another reason is reported at once.
       console.error(`k3s: pod ${pod}, đợi node có chỗ`);
       let waited = 0;
+      let evictAt = 5 * poll;
       for (let noted = false; ; ) {
         const phase = query(["get", "pod", pod, "-o", 'jsonpath={.status.phase} {.status.conditions[?(@.type=="Ready")].status} W:{.status.containerStatuses[*].state.waiting.reason} T:{.status.containerStatuses[*].state.terminated.reason}']);
         if (phase.startsWith("Running True")) break;
@@ -266,6 +353,12 @@ done
           return 125;
         }
         if (/ErrImageNeverPull|InvalidImageName|CreateContainerConfigError/.test(phase)) abort(`ABORT: pod ${pod} không khởi động được (${phase}): image ${image} chưa có trên node, chạy rv build_image ${profile} <checkout>`);
+        // Every five polls with no node yet: free one idle pod. A Job in the cluster cannot see the other Jobs' locks, so it frees none.
+        if (!local && waited >= evictAt) {
+          evictAt = waited + 5 * poll;
+          if (!query(["get", "pod", pod, "-o", "jsonpath={.spec.nodeName}"]))
+            dropIdle((args) => ssh(kubectl(args), { stdio: ["ignore", "pipe", "ignore"] }), host, env.RV_LOCK_DIR, "[0-9]+", 1);
+        }
         if (waited >= queueWait) abort(`ABORT: đợi quá ${queueWait}s mà node vẫn chưa có chỗ cho pod ${pod}`);
         if (waited > 0 && waited % setting("RV_HEAD_CHECK", 60) === 0) headCheck();
         if (!noted && waited >= 20) {

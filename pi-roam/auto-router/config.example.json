@@ -1,0 +1,88 @@
+{
+  "classifiers": [
+    "openrouter/~typesafe/jev-latest",
+    "anthropic/claude-haiku-5-5",
+    "radius/recursive/flint"
+  ],
+  "plans": {
+    "anthropic": "5h",
+    "openai-codex": "5h",
+    "opencode-go": "month"
+  },
+  "router": {
+    "tiers": {
+      "light": [
+        "anthropic/claude-haiku-5-5",
+        "openai-codex/gpt-6-luna",
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode-go/mimo-v2.6-flash"
+      ],
+      "standard": [
+        "anthropic/claude-sonnet-5-6",
+        "openai-codex/gpt-6.1-terra",
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode-go/glm-5.4"
+      ],
+      "heavy": [
+        "anthropic/claude-sonnet-5-6",
+        "openai-codex/gpt-6.1-terra"
+      ]
+    },
+    "vision": [
+      "anthropic/claude-sonnet-5-6",
+      "openai-codex/gpt-6.1-terra",
+      "opencode-go/kimi-k3.1-pro",
+      "opencode-go/glm-5.3-flash"
+    ]
+  },
+  "auto-anthropic": {
+    "tiers": {
+      "light": [
+        "anthropic/claude-haiku-5-5"
+      ],
+      "standard": [
+        "anthropic/claude-sonnet-5-6"
+      ],
+      "heavy": [
+        "anthropic/claude-sonnet-5-6"
+      ]
+    },
+    "vision": [
+      "anthropic/claude-sonnet-5-6"
+    ]
+  },
+  "auto-opencode": {
+    "tiers": {
+      "light": [
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode-go/mimo-v2.6-flash"
+      ],
+      "standard": [
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode-go/glm-5.4"
+      ],
+      "heavy": [
+        "opencode-go/deepseek-v4.1-flash"
+      ]
+    },
+    "vision": [
+      "opencode-go/glm-5.3-flash"
+    ]
+  },
+  "auto-openai": {
+    "tiers": {
+      "light": [
+        "openai-codex/gpt-6-luna"
+      ],
+      "standard": [
+        "openai-codex/gpt-6.1-terra"
+      ],
+      "heavy": [
+        "openai-codex/gpt-6.1-terra"
+      ]
+    },
+    "vision": [
+      "openai-codex/gpt-6.1-terra"
+    ]
+  }
+}

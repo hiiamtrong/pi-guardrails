@@ -1,0 +1,9 @@
+{
+  "name": "pi-roam-auto-router",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { "./contract": "./contract.ts" },
+  "engines": { "node": ">=26.15.1" },
+  "peerDependencies": { "@earendil-works/pi-roam": "^1.10.0" }
+}

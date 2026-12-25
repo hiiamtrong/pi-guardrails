@@ -1,0 +1,7 @@
+{
+  "$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+  "name": "hiiamtrong.auto-router",
+  "version": "0.1.0",
+  "title": "Auto router",
+  "description": "Virtual models that send each turn to a light, standard or heavy model of your signed-in providers."
+}

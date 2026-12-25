@@ -175,7 +175,9 @@ async function cmdBegin(a: Args) {
   const started = await locked(work, async () => {
     const ownerFile = join(work, "owner");
     const other = a.owner && existsSync(ownerFile) ? Number(readOr(ownerFile)) || null : null;
-    if (other && other !== a.owner && alive(other) && !a.takeover) {
+    // A finished review keeps no one out: its Pi may stay open for hours.
+    const finished = readEvents(join(work, "events.jsonl")).some((e) => e.state === "end");
+    if (other && other !== a.owner && !finished && alive(other) && !a.takeover) {
       throw new Stop(`review #${a.pr} đang chạy ở tiến trình pi ${other}. Thêm --takeover nếu chắc tiến trình đó không còn dùng nó.`, 3);
     }
     if (a.owner) writeFileSync(ownerFile, String(a.owner));

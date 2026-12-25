@@ -417,6 +417,16 @@ class Owner(Session):
         assert data is not None
         self.assertTrue(data['resumed'])
 
+    def test_a_finished_review_does_not_hold_the_lock(self):
+        mine, theirs = self.sleeper(), self.sleeper()
+        begin(self.rv, '1', '--owner', str(mine))
+        step(self.rv, 'end', '1')
+        done, data = begin(self.rv, '1', '--owner', str(theirs))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        assert data is not None
+        self.assertFalse(data['resumed'])
+        self.assertEqual((gates(self.rv, '1') / 'owner').read_text(), str(theirs))
+
     def test_a_dead_owner_does_not_block(self):
         dead = subprocess.Popen(['true'])
         dead.wait()

@@ -11,6 +11,7 @@ turn to a real model of the providers you are already signed in to. It runs on a
   per model. A subagent's run doesn't: its owner gets the failure.
 - A new message leaves a plan at 85% used and skips one at 95%, unless every plan is there. Usage is read in the background.
 - Each switch adds a line to the transcript, `Auto router: a/x → b/y (rate limit or quota)`. The model doesn't see it.
+  The composer shows the real model beside the model picker.
 - `/quota` and `/router-upgrade` (then `/router-upgrade confirm`) are answered without a model. They work while the
   session is on an Auto router model, and stay in the conversation.
 - A message with an image goes to `vision`, then to any tier model that takes images. Compaction uses `light`.

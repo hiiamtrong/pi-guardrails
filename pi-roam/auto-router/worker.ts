@@ -131,11 +131,11 @@ export default defineFacet((host, self) => {
           }),
         );
       },
-      notify: async (sessionId, text, level) => {
+      notify: async (sessionId, text, level, to) => {
         const id = sessionId === undefined ? undefined : conversations.get(sessionId);
         const conversation = id === undefined ? undefined : await harness.value?.durable.conversation(id, BACKGROUND_CONTEXT);
         await conversation?.commit(async (tx) => {
-          await tx.appendEntry(RouterNotice, conversation.id, { data: { text, level } });
+          await tx.appendEntry(RouterNotice, conversation.id, { data: { text, level, ...(to === undefined ? {} : { to }) } });
         }, BACKGROUND_CONTEXT);
       },
       find: async (ref, signal) => {

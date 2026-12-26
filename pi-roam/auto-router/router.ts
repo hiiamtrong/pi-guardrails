@@ -38,7 +38,7 @@ export type RouterHost = {
   /** The model ids each provider named in `providers` offers. */
   offered(providers: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>>;
   /** Shows a line in the conversation; the model never sees it. */
-  notify(sessionId: string | undefined, text: string, level: "info" | "warning"): Promise<void>;
+  notify(sessionId: string | undefined, text: string, level: "info" | "warning", to?: string): Promise<void>;
 };
 
 type SessionState = {
@@ -374,7 +374,7 @@ export class Router {
 
   async #announce(session: string | undefined, from: string | undefined, to: string, reason: string): Promise<void> {
     // A notice is never worth a turn.
-    await this.#host.notify(session, `Auto router: ${from ? `${from} → ` : ""}${to} (${reason})`, "info").catch(() => {});
+    await this.#host.notify(session, `Auto router: ${from ? `${from} → ` : ""}${to} (${reason})`, "info", to).catch(() => {});
   }
 
   #remember(key: string, state: SessionState): void {

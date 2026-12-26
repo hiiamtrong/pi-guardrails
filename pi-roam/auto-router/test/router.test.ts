@@ -15,6 +15,7 @@ import { type Cooldowns, fileCooldowns } from "../cooldowns.ts";
 import { restFor } from "../policy.ts";
 import { type AccountQuota, parseUsage, Quotas, reportQuota } from "../quota.ts";
 import { Router, type RouterHost } from "../router.ts";
+import { runningModel } from "../running-model.ts";
 import { parseTier } from "../tier-question.ts";
 import { upgradeRef } from "../upgrade.ts";
 
@@ -396,4 +397,17 @@ test("a chat model's tier counts only when it is the whole answer", () => {
   assert.deepEqual(parseTier("light 900"), { light: 1 });
   assert.equal(parseTier("This is not light work, it is heavy"), undefined);
   assert.equal(parseTier(""), undefined);
+});
+
+test("the running model is the newest switch or real answer, and none off the router", () => {
+  const notice = (data: object) => ({ kind: "hiiamtrong.auto-router.notice", data });
+  const answer = (provider: string, model: string) => ({ kind: "pi.assistant", model: [{ role: "assistant", provider, model }] });
+  const view = (provider: string, ...entries: object[]) => ({ docs: { "pi.agent": { model: { provider, modelId: "router" } } }, entries }) as never;
+  const routers = new Set(["R"]);
+  assert.equal(runningModel(view("R", answer("a", "x"), answer("auto", "router")), routers), "a/x");
+  assert.equal(runningModel(view("R", answer("a", "x"), notice({ text: "", level: "info", to: "b/y" })), routers), "b/y");
+  assert.equal(runningModel(view("R", answer("a", "x"), notice({ text: "", level: "warning" })), routers), "a/x");
+  assert.equal(runningModel(view("other", answer("a", "x")), routers), undefined);
+  assert.equal(runningModel(view("R"), routers), undefined);
+  assert.equal(runningModel(null, routers), undefined);
 });

@@ -11,5 +11,6 @@ export const RouterKind = routerPlugin.thing("router", {
   seed: { name: "Auto router", input: {} },
 });
 
-/** A line in the transcript about a routing choice: people see it, the model doesn't. */
-export const RouterNotice = routerPlugin.entry<{ text: string; level: "info" | "warning" }>("notice");
+/** A line in the transcript about a routing choice: people see it, the model doesn't. `to`: the model
+ * the next request goes to, for a switch. */
+export const RouterNotice = routerPlugin.entry<{ text: string; level: "info" | "warning"; to?: string }>("notice");

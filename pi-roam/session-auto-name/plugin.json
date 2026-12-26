@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "hiiamtrong.autoname",
+	"version": "0.1.0",
+	"title": "Session auto name",
+	"description": "Renames each session after its work and keeps the name current as the work changes."
+}

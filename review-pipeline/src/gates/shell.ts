@@ -3,6 +3,9 @@ import { existsSync, statSync } from "node:fs";
 import { constants } from "node:os";
 import { join } from "node:path";
 
+// A dead xdist worker ends pytest with rc 1 like any failing test, and takes the rest of the run with it.
+export const CRASH = /node down: Not properly terminated|worker '?gw\d+'? crashed|Fatal Python error|Segmentation fault/;
+
 export class Stop extends Error {
   code: number;
   constructor(message: string, code: number) {

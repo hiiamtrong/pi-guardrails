@@ -33,7 +33,7 @@ spec:
         - { name: pgdata, mountPath: /var/lib/postgresql/data }
       resources:
         requests: { cpu: 100m, memory: 64Mi }
-        limits: { memory: 512Mi }
+        limits: { memory: 2Gi }
     - name: mongo
       image: __MONGO_IMAGE__
       # A test run takes an uninitiated mongod: the reset of a reused pod shuts it down and it comes back empty. A crash still ends the container.
@@ -51,7 +51,7 @@ spec:
         - { name: mongodata, mountPath: /data/db }
       resources:
         requests: { cpu: 100m, memory: 128Mi }
-        limits: { memory: 768Mi }
+        limits: { memory: 2Gi }
     - name: redis
       image: redis/redis-stack-server:7.2.0-v11
       env:
@@ -88,7 +88,7 @@ spec:
           drop: ["ALL"]
       resources:
         requests: { cpu: 500m, memory: 384Mi }
-        limits: { memory: 2Gi }
+        limits: { memory: 10Gi }
   volumes:
     - { name: pgdata, emptyDir: {} }
     - { name: mongodata, emptyDir: {} }

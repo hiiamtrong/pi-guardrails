@@ -5,13 +5,26 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { readlinkSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { lines, mainAsync, record, statusOf } from "../gates/shell.ts";
+import { CRASH, lines, mainAsync, record, statusOf } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const SUMMARY = /[0-9]+ (passed|failed|error)|no tests ran/;
 // Only result lines reach the agent: the rest of a run is noise that costs tokens.
 const shown = (line: string) => /passed|failed|error|FAILED|ERROR|Error|assert|R[0-9]+::/.test(line) && !/Warning|warn\(/.test(line);
+
+// The last 25 result lines, led by the first crash line when the run printed it earlier than that.
+function tail() {
+  const last: string[] = [];
+  let crash = "";
+  return {
+    keep(line: string) {
+      crash ||= CRASH.test(line) ? line : "";
+      if (shown(line) && last.push(line) > 25) last.shift();
+    },
+    lines: () => (crash && !last.includes(crash) ? [crash, ...last] : last),
+  };
+}
 
 export async function main([toolsDir, target = "", ...pytest]: string[]): Promise<number> {
   const env = process.env;
@@ -50,7 +63,9 @@ export async function main([toolsDir, target = "", ...pytest]: string[]): Promis
       encoding: "utf8", stdio: ["inherit", "pipe", "inherit"], maxBuffer: 256 * 1024 * 1024, env: { ...env, RV_BIN: "true", RV_PYTEST_STORES: "1" },
     });
     const status = statusOf(done);
-    const out = (done.stdout ?? "").split("\n").filter(shown).slice(-25);
+    const kept = tail();
+    (done.stdout ?? "").split("\n").forEach(kept.keep);
+    const out = kept.lines();
     console.log(out.join("\n"));
     if ([123, 124, 125].includes(status)) {
       ledger(repo, status, out.at(-1) || `rv_k3s exit ${status}`);
@@ -141,8 +156,8 @@ export async function main([toolsDir, target = "", ...pytest]: string[]): Promis
     }
     const inside = `
     # The image's venv has no pip of its own: uv installs into the interpreter that runs pytest, pip is the fallback for an image without uv.
-    if command -v uv >/dev/null; then uv pip install -q --python "$(command -v python)" pytest pytest-flask pytest-mock pytest-forked testcontainers
-    else pip install -q pytest pytest-flask pytest-mock pytest-forked testcontainers; fi
+    if command -v uv >/dev/null; then uv pip install -q --python "$(command -v python)" pytest pytest-flask pytest-mock pytest-forked pytest-xdist testcontainers
+    else pip install -q pytest pytest-flask pytest-mock pytest-forked pytest-xdist testcontainers; fi
     PYTHONPATH=/usr/src/app:/tmp/.local/lib/python3.12/site-packages python -m pytest -q -s -p no:cacheprovider -rfE ${words}
   `;
     // compose.review.yaml mounts the checkout read-only and gives /tmp to the run alone: the PR's tests cannot touch the evidence the gates read.
@@ -163,27 +178,24 @@ export async function main([toolsDir, target = "", ...pytest]: string[]): Promis
       timedOut = true;
       removeContainer();
     }, runLimit * 1000);
-    const result: string[] = [];
+    const result = tail();
     // sh points stderr at the same pipe as stdout, which keeps the two in the order they were written.
     child = spawn("sh", ["-c", 'exec "$@" 2>&1', "sh", "docker", ...args], { stdio: ["inherit", "pipe", "inherit"] });
-    const keep = (line: string) => {
-      if (shown(line) && result.push(line) > 25) result.shift();
-    };
     // Split on \n only, as grep does: readline would also cut a progress line at its \r.
     let partial = "";
     child.stdout!.setEncoding("utf8").on("data", (chunk: string) => {
       const parts = (partial + chunk).split("\n");
       partial = parts.pop()!;
-      parts.forEach(keep);
+      parts.forEach(result.keep);
     });
     await new Promise((done) => child!.on("close", done));
-    if (partial) keep(partial);
+    if (partial) result.keep(partial);
     clearTimeout(watch);
-    for (const line of result) console.log(line);
+    for (const line of result.lines()) console.log(line);
     if (timedOut) return die(124, `ABORT: test chạy quá ${env.TESTS_RUN_TIMEOUT || 1500}s (không tính thời gian đợi khoá), đã dừng container ${container}`);
     // The filter hides everything but result lines and pytest's status is lost: a failed install or a crash before pytest started
     // used to end with empty output and exit 0, which reads as a pass. A run with no pytest summary is an infrastructure failure.
-    if (!result.some((line) => SUMMARY.test(line))) return die(125, "NO TEST RESULT: pytest did not print a summary (install or startup failed)");
+    if (!result.lines().some((line) => SUMMARY.test(line))) return die(125, "NO TEST RESULT: pytest did not print a summary (install or startup failed)");
     return 0;
   } finally {
     cleanup();

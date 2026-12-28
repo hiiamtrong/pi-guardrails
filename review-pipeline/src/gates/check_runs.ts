@@ -2,10 +2,22 @@
 // rv run_pr_tests drops pytest's exit code (replay/rc-loss.txt), so a block without pytest_rc= cannot tell "nothing failed" from "nothing ran".
 import { basename } from "node:path";
 import { readText, repr } from "./python.ts";
+import { CRASH } from "./shell.ts";
 
 const SUMMARY = /\b(\d+) (passed|failed|errors?)\b/;
 // Names only: a PR that just edits tests/conftest.py adds no test, so it has no "new test fails on develop" to show.
 const TEST_FILE = /(^|\/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[jt]sx?$/;
+
+const INTEGRATION_FILE = /^tests\/integration\/.*\.py$/;
+const NARROWED = /^(-k|--deselect|--ignore)/;
+
+// The merge queue runs all of tests/integration with xdist, which no PR check does: a crash between files only shows there.
+function ranWholeSuite(body: string): boolean {
+  return [...body.matchAll(/^pytest_args=(.*)$/gm)].some((match) => {
+    const args = match[1]!.split(/\s+/);
+    return args.some((arg) => /^tests\/integration\/?$/.test(arg)) && args.includes("-n") && !args.some((arg) => NARROWED.test(arg));
+  });
+}
 
 let fails = 0;
 function say(status: "PASS" | "FAIL", where: string, message: string) {
@@ -56,6 +68,7 @@ function main(args: string[]): number {
   for (const { where, title, body } of blocks) {
     const name = repr([...title].slice(0, 40).join(""));
     if (body.includes("VOID")) say("FAIL", where, `${name}: có VOID`);
+    else if (CRASH.test(body)) say("FAIL", where, `${name}: tiến trình test bị crash (${CRASH.exec(body)![0]}), tìm nguyên nhân rồi chạy lại`);
     else if (!SUMMARY.test(body) && !body.includes("RV::")) say("FAIL", where, `${name}: không có dòng tổng kết pytest hay dòng RV:: của probe`);
     const rc = [...body.matchAll(/pytest_rc=([\p{L}\p{N}_]+)/gu)].map((match) => match[1]!);
     if (!rc.length) say("FAIL", where, `${name}: không ghi pytest_rc (chạy bằng rv run_tests_rc)`);
@@ -69,6 +82,11 @@ function main(args: string[]): number {
     const start = [...text.matchAll(/^== [^\n]*==$/gm)].filter((line) => line[0].slice(3).includes(head) && /[Tt]rial/.test(line[0].slice(3))).at(-1)?.index;
     scope = start === undefined ? "" : text.slice(start);
     mine = blocks.filter((block) => block.title.includes(head));
+  }
+  if (head && changed?.some((file) => INTEGRATION_FILE.test(file))) {
+    const full = mine.find((block) => ranWholeSuite(block.body));
+    if (full) say("PASS", "integration-suite", full.where);
+    else say("FAIL", "integration-suite", `PR đổi tests/integration: chưa có lần chạy cả bộ trên head ${head} (rv run_tests_rc <PR> tests/integration -n logical --dist loadfile --max-worker-restart=0)`);
   }
   const trial = /only on trial: (\d+)/.exec(scope);
   if (trial) say("PASS", "trial-vs-develop", `only on trial = ${trial[1]}`);

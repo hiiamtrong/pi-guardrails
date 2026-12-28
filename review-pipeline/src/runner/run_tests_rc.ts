@@ -38,6 +38,7 @@ export async function main([tools, ...args]: string[]): Promise<number> {
     spawnSync("sleep", ["5"]);
   }
   console.log(out);
+  console.log(`pytest_args=${args.slice(1).join(" ")}`); // check_runs reads which tests this run selected
   if (rc !== undefined) {
     console.log(`pytest_rc=${rc}`);
     return Number(rc);

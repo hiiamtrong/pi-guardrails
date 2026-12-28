@@ -281,6 +281,59 @@ class PrTestsK3sGuard(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn('UNCONFIRMED RESULT', r.stderr)
 
+    def test_a_crash_line_survives_the_tail_of_a_long_run(self):
+        noise = ''.join(f'echo "ERROR line {n}"\n' for n in range(40))
+        r = self.run_k3s('echo "[gw1] node down: Not properly terminated"\n' + noise + 'echo "1 failed, 8 passed"\nexit 0\n')
+        self.assertIn('node down', r.stdout)
+
+
+class CrashedRuns(unittest.TestCase):
+    def logs(self, crash):
+        return (block(f'#1 trial merge {HEAD} (tests)', f'{crash}\n1 failed, 600 passed')
+                + block(f'#1 new test on develop code, head {HEAD}', '5 failed, 31 passed')
+                + 'only on trial: 0\n')
+
+    def test_a_crashed_run_is_not_a_result_even_with_rc_1(self):
+        for crash in ("worker 'gw0' crashed while running 'tests/test_a.py::test_a'", '[gw1] node down: Not properly terminated',
+                      'Fatal Python error: b_from_handle', 'Segmentation fault (core dumped)'):
+            with self.subTest(crash=crash):
+                code, out = check_runs(self.logs(crash), HEAD)
+                self.assertEqual(code, 1, out)
+                self.assertIn('tiến trình test bị crash', out)
+
+
+class IntegrationSuite(unittest.TestCase):
+    CHANGED = ['swag/a.py', 'tests/integration/migration/test_a.py']
+    FULL = 'pytest_args=tests/integration -n logical --dist loadfile --max-worker-restart=0'
+
+    def logs(self, *bodies, head=HEAD):
+        return (block(f'#1 trial merge {head} (tests)', '9 passed')
+                + block(f'#1 new test on develop code, head {head}', '5 failed, 31 passed')
+                + ''.join(block(f'#1 integration suite, head {head}', f'4000 passed\n{body}') for body in bodies)
+                + 'only on trial: 0\n')
+
+    def test_a_changed_integration_test_needs_the_whole_suite_as_the_merge_queue_runs_it(self):
+        for body in ([], ['pytest_args=tests/integration/migration/test_a.py -n 2'], ['pytest_args=tests/integration'],
+                     [self.FULL + ' -k repair'], [self.FULL + ' --deselect=tests/integration/a.py']):
+            with self.subTest(body=body):
+                code, out = check_runs(self.logs(*body), HEAD, changed=self.CHANGED)
+                self.assertEqual(code, 1, out)
+                self.assertRegex(out, r'FAIL +integration-suite')
+
+    def test_a_full_run_on_the_head_passes(self):
+        code, out = check_runs(self.logs(self.FULL), HEAD, changed=self.CHANGED)
+        self.assertEqual(code, 0, out)
+
+    def test_a_full_run_of_an_older_head_does_not_count(self):
+        log = self.logs(self.FULL, head=OLD) + self.logs()
+        code, out = check_runs(log, HEAD, changed=self.CHANGED)
+        self.assertRegex(out, r'FAIL +integration-suite')
+
+    def test_other_prs_are_not_asked_for_it(self):
+        code, out = check_runs(self.logs(), HEAD, changed=['swag/a.py', 'tests/test_a.py'])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('integration-suite', out)
+
 
 class DocsOnly(unittest.TestCase):
     def test_a_diff_of_documents_needs_no_test_run(self):

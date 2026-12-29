@@ -1649,6 +1649,19 @@ class SummaryGate(unittest.TestCase):
     def test_an_approve_may_have_nothing_left(self):
         self.assertIn('PASS   summary-todo', self.gate(self.summary(todo='Không còn việc nào chặn merge.'), 'APPROVE'))
 
+    def test_a_comment_with_no_yes_point_may_have_nothing_left_when_it_names_the_open_risk(self):
+        nothing = 'Không còn việc nào chặn merge.'
+        self.assertIn('PASS   summary-todo', self.gate(self.summary(todo=nothing, theo='- Chưa kiểm được app cũ.'), 'COMMENT'))
+        for theo in ('Không có.', '- Không có.'):
+            self.assertIn('FAIL   summary-todo', self.gate(self.summary(todo=nothing, theo=theo), 'COMMENT'))
+        self.assertIn('FAIL   summary-todo', self.gate(self.summary(todo='Không có.', theo='- x'), 'COMMENT'))
+        self.assertIn('FAIL   summary-todo', self.gate(self.summary(todo=nothing, theo='- x'), 'REQUEST_CHANGES'))
+
+    def test_a_comment_with_a_yes_point_still_needs_a_todo(self):
+        self.BODY = self.BODY.replace('3. Serious bug: No', '3. Serious bug: Yes')
+        text = self.summary(todo='Không còn việc nào chặn merge.', theo='- x', answers={3: 'Yes'})
+        self.assertIn('FAIL   summary-todo', self.gate(text, 'COMMENT'))
+
     def test_a_todo_with_no_place_to_look_fails(self):
         self.assertIn('FAIL   summary-todo', self.gate(self.summary(todo='- [ ] Please fix the bug.')))
 

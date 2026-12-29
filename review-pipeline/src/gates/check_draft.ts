@@ -189,7 +189,10 @@ export function checkSummary(text: string, body: string, event: string | null) {
   if (absent.length) return say("FAIL", "summary", `mục tóm tắt thiếu nhãn in đậm: ${reprList(absent)}`);
   const todo = all(String.raw`(?m)^- \[[ x]\] (.+)$`, blocks.get(AUTHOR_TODO)!).map((m) => m[1]!);
   const loose = todo.filter((item) => !has(POINTER, item));
-  if (event !== "APPROVE" && !todo.length) say("FAIL", "summary-todo", `event ${event ?? "None"} mà "${AUTHOR_TODO}" không có dòng "- [ ] ..." nào: tác giả phải biết làm gì thì mới được approve`);
+  const yes = yesPoints(body, POINTS);
+  // A COMMENT for a risk nobody could verify has nothing to ask of the author: it says so, and names the risk for the approver.
+  const openRisk = event === "COMMENT" && !yes.length && blocks.get(AUTHOR_TODO)!.includes("Không còn việc nào chặn merge.") && !/^[\s-]*Không có[\s.]*$/.test(blocks.get(FOR_THEO)!);
+  if (event !== "APPROVE" && !todo.length && !openRisk) say("FAIL", "summary-todo", `event ${event ?? "None"} mà "${AUTHOR_TODO}" không có dòng "- [ ] ..." nào: tác giả phải biết làm gì thì mới được approve`);
   else if (loose.length) say("FAIL", "summary-todo", `việc của tác giả phải trỏ file:dòng, URL hay evidence/: "${head(loose[0]!, 60)}..."`);
   else say("PASS", "summary-todo", todo.length ? `${todo.length} việc của tác giả` : "không còn việc nào chặn merge");
   for (const label of [AFTER_DEPLOY, FOR_THEO])
@@ -200,7 +203,6 @@ export function checkSummary(text: string, body: string, event: string | null) {
     return said && rows.get(String(k + 1)) !== said ? [`${k + 1}: tóm tắt ${rows.get(String(k + 1)) ?? "None"}, body ${said}`] : [];
   });
   say(mismatch.length ? "FAIL" : "PASS", "summary-points", mismatch.length ? `bảng 7 điểm trong tóm tắt lệch body (${mismatch[0]})` : "bảng 7 điểm trong tóm tắt khớp body");
-  const yes = yesPoints(body, POINTS);
   if (todo.length < yes.length) say("MANUAL", "summary-yes", `${yes.length} điểm Yes nhưng chỉ ${todo.length} việc cho tác giả: mỗi điểm Yes cần được một việc phủ (một việc phủ hai điểm thì bỏ qua)`);
 }
 

@@ -252,6 +252,10 @@ export async function main([here, ...argv]: string[]): Promise<number> {
       });
     };
 
+    // The whole integration folder, as run_pr_tests quotes it; the own_services run of it is a handful of tests.
+    const fullSuite = /'tests\/integration\/?'/.test(command) && !/'-m' 'own_services'/.test(command);
+    let suite = "";
+
     let pod = `rv-${profile}-${pr}-${Array.from({ length: 6 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[randomInt(36)]).join("")}`;
     let created = false;
     let lock = "";
@@ -263,6 +267,7 @@ export async function main([here, ...argv]: string[]): Promise<number> {
       // (the head moved while it queued) would be reused next time with empty databases.
       if (created && (!lock || !ready || code === 124 || code === 125)) ssh(kubectl(["delete", "pod", pod, "--wait=false", "--grace-period=1"]));
       if (lock) rmSync(lock, { force: true });
+      if (suite) rmSync(suite, { force: true });
       if (!local) spawnSync(shell, [...shellArgs, "-O", "exit"], { stdio: "ignore" });
       rmSync(ctl, { recursive: true, force: true });
     };
@@ -281,6 +286,20 @@ export async function main([here, ...argv]: string[]): Promise<number> {
       abort(moved.replace(/\n$/, ""), 123);
     };
     headCheck();
+
+    // One full suite on the node at a time: two share the CPUs and both take more than twice as long. Waited for before the pod,
+    // so a run in line holds no room on the node. Shorter runs never wait.
+    if (fullSuite) {
+      const path = lockPath(env.RV_LOCK_DIR, "full-suite");
+      const limit = setting("RV_SUITE_WAIT", 3600);
+      for (let waited = 0; !takeLock(path); waited += poll) {
+        if (waited >= limit) abort(`ABORT: đợi quá ${limit}s mà lượt toàn bộ suite khác chưa xong`);
+        if (waited === 0) console.error("k3s: đợi lượt toàn bộ suite khác chạy xong, thời gian đợi không tính vào hạn chạy test");
+        else if (waited % setting("RV_HEAD_CHECK", 60) === 0) headCheck();
+        await delay(poll * 1000);
+      }
+      suite = path;
+    }
 
     // A side tree of the PR (swag-pr-<N>-main, -mut, -trial) keeps a pod of its own: base and head must not share databases.
     let side = (new RegExp(`/swag-pr-${pr}-([^/]*)$`).exec(wt)?.[1] ?? "").toLowerCase().replace(/[^a-z0-9\n-]/g, "-").slice(0, 12);
@@ -410,7 +429,7 @@ done
 
     ready = true;
     // The run: from here the clock counts.
-    writeFileSync(`${ctl}/run.sh`, `[ ! -f /tmp/rv.env ] || . /tmp/rv.env\ncd ${workdir}\nexec 2>&1\n${reuse ? (env.RV_REUSE_PREP ?? "") : ""}${command}\n`);
+    writeFileSync(`${ctl}/run.sh`, `[ ! -f /tmp/rv.env ] || . /tmp/rv.env\n${fullSuite ? "export PYTEST_XDIST_AUTO_NUM_WORKERS=8\n" : ""}cd ${workdir}\nexec 2>&1\n${reuse ? (env.RV_REUSE_PREP ?? "") : ""}${command}\n`);
     console.error(`k3s: chạy test (hạn ${runTimeout}s)`);
     const test = await piped(`${ctl}/run.sh`, "inherit", `kubectl -n ${ns} exec -i ${pod} -c runner -- sh -s`, runTimeout);
     if (test.killed) abort(`ABORT: test chạy quá ${runTimeout}s (không tính thời gian xếp hàng), đã xoá pod ${pod}`, 124);

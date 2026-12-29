@@ -504,7 +504,7 @@ test("run_pr_tests.sh with a k3s host runs on the node, filters the pod's output
   const ok = await go();
   assert.equal(ok.code, 0, ok.stderr);
   assert.equal(ok.stdout.trim(), "5 passed");
-  assert.match(readFileSync(join(node.dir, "run.sh"), "utf8"), /python -m pytest -q -s -p no:cacheprovider -rfE tests\/x\.py ; echo R0::pytest_rc=\$\?\n$/);
+  assert.match(readFileSync(join(node.dir, "run.sh"), "utf8"), /python -m pytest -q -s -p no:cacheprovider -rfE 'tests\/x\.py' ; echo R0::pytest_rc=\$\?\n$/);
   assert.equal(existsSync(join(f.root, "reports", "reviews", ".tests.lock")), false);
   const hung = await go({ RV_RUN_TIMEOUT: "2", FAKE_HANG: "1" });
   assert.equal(hung.code, 124);
@@ -521,4 +521,24 @@ test("rv_k3s.sh stops a copy that hangs, with exit 125, and deletes the pod so t
   assert.match(result.stderr, /chép mã PR vào pod .* quá 2s/);
   assert.match(node.calls(), /delete/);
   assert.ok(Date.now() - started < 20_000, "the copy was waited for");
+});
+
+test("rv_k3s.sh runs one full integration suite at a time, with more workers, and never holds up a shorter run", async () => {
+  const full = "python -m pytest 'tests/integration' '-m' 'not own_services'";
+  const node = k3sNode([READY]);
+  const held = join(node.dir, "rv-k3s-keep-full-suite");
+  symlinkSync(String(process.pid), held);
+  const short = await node.run({}, "19372", "python -m pytest 'tests/integration/test_a.py'");
+  assert.equal(short.code, 0, short.stderr);
+  assert.doesNotMatch(readFileSync(join(node.dir, "run.sh"), "utf8"), /AUTO_NUM_WORKERS/);
+  const own = await node.run({}, "19372", "python -m pytest 'tests/integration' '-m' 'own_services'");
+  assert.equal(own.code, 0, own.stderr);
+  const refused = await node.run({ RV_SUITE_WAIT: "1" }, "19372", full);
+  assert.equal(refused.code, 125, refused.stderr);
+  setTimeout(() => rmSync(held), 2000);
+  const waited = await node.run({}, "19372", full);
+  assert.equal(waited.code, 0, waited.stderr);
+  assert.match(waited.stderr, /đợi lượt toàn bộ suite/);
+  assert.match(readFileSync(join(node.dir, "run.sh"), "utf8"), /export PYTEST_XDIST_AUTO_NUM_WORKERS=8\n/);
+  assert.equal(linkExists(held), false);
 });

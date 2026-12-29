@@ -80,6 +80,8 @@ spec:
         - { name: SWAG_RUNNING_IN_TESTS, value: "1" }
         - { name: PYTHONOPTIMIZE, value: "0" }
         - { name: PYTHONPATH, value: /usr/src/app }
+        # `-n logical` would start one worker (~500 MB) per node core.
+        - { name: PYTEST_XDIST_AUTO_NUM_WORKERS, value: "4" }
         - { name: DOCKER_HOST, value: "tcp://127.0.0.1:2375" }
         - { name: TESTCONTAINERS_RYUK_DISABLED, value: "false" }
       securityContext:
@@ -87,7 +89,7 @@ spec:
         capabilities:
           drop: ["ALL"]
       resources:
-        requests: { cpu: 500m, memory: 384Mi }
+        requests: { cpu: 500m, memory: 3Gi }
         limits: { memory: 10Gi }
   volumes:
     - { name: pgdata, emptyDir: {} }

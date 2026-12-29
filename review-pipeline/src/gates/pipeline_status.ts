@@ -111,7 +111,7 @@ main(([toolsDir, pr]) => {
   gate("03", "runs", (log) => {
     const found = existsSync(evid) ? readdirSync(evid).filter((file) => /^runs.*\.txt$/.test(file)).sort(new Intl.Collator("en").compare) : []; // locale order, as the shell glob gave: check_runs reads the last trial
     const logs = found.length ? found.map((file) => `${evid}/${file}`) : [`${evid}/runs*.txt`];
-    return tool(log, "check_runs", "--head", head, "--changed", changed, ...logs);
+    return tool(log, "check_runs", "--head", head, "--changed", changed, "--integration-evidence", `${evid}/gates/integration-runs`, ...logs);
   });
   const draftArgs = [draft, "--triggers", triggers, "--expected", expected, "--wt", wt, "--labels", labels, "--rv", rv, "--evid-root", dirname(dirname(evid)), "--pr", pr!, "--changed", changed];
   if (!env.DRAFT_CHECK) gate("04", "outside", (log) => tool(log, "check_draft", ...draftArgs, "--step", "04"));

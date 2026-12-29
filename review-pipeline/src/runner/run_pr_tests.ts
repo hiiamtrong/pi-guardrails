@@ -32,9 +32,11 @@ export async function main([toolsDir, target = "", ...pytest]: string[]): Promis
   const repo = resolve(tools, "../../..");
   const rvBin = env.RV_BIN || `${tools}/rv`;
   const isDirectory = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
-  const wt = isDirectory(target) ? resolve(target) : `${repo}/.worktrees/swag-pr-${target}`;
+  const prefix = env.WT_PREFIX || "swag-pr-";
+  const wt = isDirectory(target) ? resolve(target) : resolve(repo, ".worktrees", `${prefix}${target}`);
   // swag-pr-<N> is the head, swag-pr-<N>-<name> a side tree of the same PR (base, mutant, trial merge).
-  const prn = /^swag-pr-([0-9]+)(-.*)?$/.exec(basename(wt))?.[1] ?? "";
+  const wtName = basename(wt);
+  const prn = wtName.startsWith(prefix) ? /^(\d+)(?:-.*)?$/.exec(wtName.slice(prefix.length))?.[1] ?? "" : "";
   const ledger = (rv: string, code: number, message: string) =>
     record(rvBin, rv, ["--component", "tests", "--exit", String(code), ...(prn ? ["--pr", prn] : []), "--message", message]);
   // Every way this script gives up leaves a line in the error ledger.
@@ -53,11 +55,20 @@ export async function main([toolsDir, target = "", ...pytest]: string[]): Promis
   if (!env.K3S_SSH && env.REVIEW_ENV !== "local") {
     return die(2, 'ABORT: K3S_SSH trống nên không biết chạy test ở đâu: đặt "k3sHost": "<user>@<node>" trong pipeline.json rồi chạy lại /review-pr (file .pipeline-env chỉ có K3S_SSH khi pipeline.json có k3sHost, nên nạp lại file đang thiếu dòng đó thì không thay đổi gì), hoặc đặt REVIEW_ENV=local để chủ động chạy trên compose của máy này');
   }
-  const words = pytest.join(" ");
+  // The only shell fragment is our fixed rc sentinel. Quote every caller word, including
+  // the fixed marker expressions, so an argument can never become shell syntax.
+  const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+  const marker: Record<string, string[]> = {
+    "--integration-not-own-services": ["-m", "not own_services"],
+    "--integration-own-services": ["-m", "own_services"],
+  };
+  const sentinel = "; echo R0::pytest_rc=$?";
+  const hasSentinel = pytest.at(-1) === sentinel;
+  const words = pytest.slice(0, hasSentinel ? -1 : undefined).flatMap((arg) => marker[arg] ?? [arg]).map(quote).join(" ") + (hasSentinel ? ` ${sentinel}` : "");
 
   if ((env.REVIEW_ENV || (env.K3S_SSH ? "k3s" : "local")) === "k3s") {
     if (env.EXTRA_DOCKER_ARGS) console.error("cảnh báo: EXTRA_DOCKER_ARGS không dùng với k3s, cả worktree đã được chép lên pod");
-    const label = env.PROBE_LABEL ? `export PROBE_LABEL='${env.PROBE_LABEL}'; ` : "";
+    const label = env.PROBE_LABEL ? `export PROBE_LABEL=${quote(env.PROBE_LABEL)}; ` : "";
     // RV_BIN=true: this script records the ledger line itself, so rv k3s must not add a second one.
     const done = spawnSync(`${tools}/rv`, ["k3s", "run", "swag-server", prn || "0", wt, `${label}python -m pytest -q -s -p no:cacheprovider -rfE ${words}`], {
       encoding: "utf8", stdio: ["inherit", "pipe", "inherit"], maxBuffer: 256 * 1024 * 1024, env: { ...env, RV_BIN: "true", RV_PYTEST_STORES: "1" },

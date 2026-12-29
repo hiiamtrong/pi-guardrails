@@ -4,9 +4,10 @@
 // container's sh -c "... $*", and R[0-9]+:: survives its output filter.
 // Exit: pytest's rc; 3 if no rc line came back (the run is void, do not read it).
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { mainAsync, need, record, statusOf, Stop } from "../gates/shell.ts";
+import { CRASH, mainAsync, need, record, statusOf, Stop } from "../gates/shell.ts";
 import { isMain } from "../is_main.ts";
 
 export async function main([tools, ...args]: string[]): Promise<number> {
@@ -19,7 +20,26 @@ export async function main([tools, ...args]: string[]): Promise<number> {
   const spaced = args.slice(1).find((arg) => /[ \t\n\v\f\r]/.test(arg));
   if (spaced !== undefined) throw new Stop(`ABORT: argument with spaces (${spaced}): the wrapper splits words, use a one-word -k or node ids`, 2);
   const [target = ""] = args;
-  const pr = /^[0-9]+$/.test(target) ? target : /swag-pr-([0-9]+)\/*$/.exec(target)?.[1];
+  const prefix = process.env.WT_PREFIX || "swag-pr-";
+  const pr = /^[0-9]+$/.test(target) ? target : (() => {
+    const name = resolve(target).split("/").at(-1) || "";
+    const suffix = name.startsWith(prefix) ? name.slice(prefix.length) : "";
+    return /^[0-9]+$/.test(suffix) ? suffix : undefined;
+  })();
+  // A suite receipt is tied to the actual clean head worktree, not an agent-written title.
+  // Side trees and project runner overrides cannot provide this provenance.
+  const suiteArgs = args.slice(1);
+  const aliases = suiteArgs.filter((a) => a === "--integration-not-own-services" || a === "--integration-own-services");
+  const wt = /^[0-9]+$/.test(target) ? resolve(rv, ".worktrees", `${prefix}${target}`) : resolve(target);
+  const headTree = pr && wt === resolve(rv, ".worktrees", `${prefix}${pr}`);
+  const snapshot = () => {
+    if (!headTree || statSync(resolve(tools, "run_pr_tests.sh"), { throwIfNoEntry: false }) || statSync(resolve(tools, "run_pr_tests.py"), { throwIfNoEntry: false })) return undefined;
+    const git = (argv: string[]) => spawnSync("git", ["-C", wt, ...argv], { encoding: "utf8" });
+    const rev = git(["rev-parse", "--verify", "HEAD"]);
+    const dirty = git(["status", "--porcelain", "--untracked-files=all"]);
+    return rev.status === 0 && dirty.status === 0 && !dirty.stdout.trim() && /^[a-f0-9]{40,64}$/.test(rev.stdout.trim()) ? rev.stdout.trim() : undefined;
+  };
+  const before = aliases.length === 1 ? snapshot() : undefined;
   // A run that returns no pytest result is an infrastructure failure (ssh dropped, pod died before reporting), not a test
   // result: one retry absorbs a transient drop. 1 and 2 (setup), 123 (head moved) and 124 (timeout) fail the same way twice,
   // so do not retry those. A second empty run is reported as VOID with the wrapper's exit code, never hidden.
@@ -41,6 +61,16 @@ export async function main([tools, ...args]: string[]): Promise<number> {
   console.log(`pytest_args=${args.slice(1).join(" ")}`); // check_runs reads which tests this run selected
   if (rc !== undefined) {
     console.log(`pytest_rc=${rc}`);
+    const after = before && snapshot();
+    if (before && before === after && pr && (rc === "0" || rc === "1") && /\b\d+ (passed|failed|errors?)\b/.test(out) && !CRASH.test(out) && !out.includes("VOID")) {
+      const dir = resolve(process.env.EVID || resolve(rv, "reports/reviews/evidence", pr), "gates/integration-runs");
+      try {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(resolve(dir, `${randomUUID()}.json`), JSON.stringify({ head: before, args: suiteArgs, rc }), { flag: "wx" });
+      } catch (error) {
+        console.error(`integration evidence not saved: ${(error as Error).message}`);
+      }
+    }
     return Number(rc);
   }
   const message = `pytest_rc=VOID (no rc line, run_pr_tests exit ${status})`;

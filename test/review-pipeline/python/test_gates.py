@@ -21,7 +21,7 @@ def block(title, body):
     return f'== {title}, 18:00 ICT ==\n{body}\npytest_rc=1\n'
 
 
-def check_runs(log, head, changed=None):
+def check_runs(log, head, changed=None, receipts=None):
     with tempfile.TemporaryDirectory() as tmp:
         path = pathlib.Path(tmp) / 'runs.txt'
         path.write_text(log)
@@ -30,6 +30,12 @@ def check_runs(log, head, changed=None):
             listing = pathlib.Path(tmp) / 'changed.txt'
             listing.write_text('\n'.join(changed))
             extra = ['--changed', str(listing)]
+        if receipts is not None:
+            directory = pathlib.Path(tmp) / 'integration-runs'
+            directory.mkdir()
+            for i, receipt in enumerate(receipts):
+                (directory / f'{i}.json').write_text(json.dumps(receipt))
+            extra += ['--integration-evidence', str(directory)]
         done = subprocess.run([str(HERE / 'rv'), 'check_runs', '--head', head, *extra, str(path)],
                               capture_output=True, text=True)
     return done.returncode, done.stdout
@@ -304,35 +310,136 @@ class CrashedRuns(unittest.TestCase):
 
 class IntegrationSuite(unittest.TestCase):
     CHANGED = ['swag/a.py', 'tests/integration/migration/test_a.py']
-    FULL = 'pytest_args=tests/integration -n logical --dist loadfile --max-worker-restart=0'
+    NORMAL = ['tests/integration', '--integration-not-own-services', '-n', 'logical', '--dist', 'loadfile', '--max-worker-restart=0']
+    OWN = ['tests/integration', '--integration-own-services', '-n', '0']
 
-    def logs(self, *bodies, head=HEAD):
-        return (block(f'#1 trial merge {head} (tests)', '9 passed')
-                + block(f'#1 new test on develop code, head {head}', '5 failed, 31 passed')
-                + ''.join(block(f'#1 integration suite, head {head}', f'4000 passed\n{body}') for body in bodies)
+    def logs(self):
+        return (block(f'#1 trial merge {HEAD} (tests)', '9 passed')
+                + block(f'#1 new test on develop code, head {HEAD}', '5 failed, 31 passed')
                 + 'only on trial: 0\n')
 
-    def test_a_changed_integration_test_needs_the_whole_suite_as_the_merge_queue_runs_it(self):
-        for body in ([], ['pytest_args=tests/integration/migration/test_a.py -n 2'], ['pytest_args=tests/integration'],
-                     [self.FULL + ' -k repair'], [self.FULL + ' --deselect=tests/integration/a.py']):
-            with self.subTest(body=body):
-                code, out = check_runs(self.logs(*body), HEAD, changed=self.CHANGED)
+    def receipt(self, args, head=HEAD, rc='0'):
+        return dict(args=args, head=head, rc=rc)
+
+    def test_both_groups_on_head_are_required(self):
+        n, o = self.receipt(self.NORMAL), self.receipt(self.OWN, rc='1')
+        for receipts in ([], [n], [o], [n, self.receipt(self.OWN, head=OLD)],
+                         [n, self.receipt(self.OWN + ['-k', 'x'])],
+                         [n, self.receipt(self.OWN, rc='5')],
+                         [n, self.receipt(self.OWN[:-1] + ['2'])]):
+            with self.subTest(receipts=receipts):
+                code, out = check_runs(self.logs(), HEAD, self.CHANGED, receipts)
                 self.assertEqual(code, 1, out)
                 self.assertRegex(out, r'FAIL +integration-suite')
-
-    def test_a_full_run_on_the_head_passes(self):
-        code, out = check_runs(self.logs(self.FULL), HEAD, changed=self.CHANGED)
+        code, out = check_runs(self.logs(), HEAD, self.CHANGED, [n, o])
         self.assertEqual(code, 0, out)
 
-    def test_a_full_run_of_an_older_head_does_not_count(self):
-        log = self.logs(self.FULL, head=OLD) + self.logs()
-        code, out = check_runs(log, HEAD, changed=self.CHANGED)
-        self.assertRegex(out, r'FAIL +integration-suite')
+    def test_copied_args_and_title_are_not_evidence(self):
+        log = self.logs() + block(f'integration suite {HEAD}', '4000 passed\npytest_args=' + ' '.join(self.NORMAL))
+        code, out = check_runs(log, HEAD, self.CHANGED)
+        self.assertEqual(code, 1, out)
+        self.assertIn('integration-suite', out)
 
     def test_other_prs_are_not_asked_for_it(self):
         code, out = check_runs(self.logs(), HEAD, changed=['swag/a.py', 'tests/test_a.py'])
         self.assertEqual(code, 0, out)
         self.assertNotIn('integration-suite', out)
+
+
+class IntegrationRunner(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        tools = self.root / 'reports/reviews/tools'
+        tools.mkdir(parents=True)
+        (tools / 'rv').symlink_to(HERE / 'rv')
+        (tools / 'k3s.sh').write_text('#!/bin/sh\nexec sh -c "$5"\n')
+        (tools / 'k3s.sh').chmod(0o755)
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        python = self.bin / 'python'
+        python.write_text('#!/bin/sh\nprintf "R1::arg=%s\\n" "$@"\necho "8 passed"\n')
+        python.chmod(0o755)
+        self.wt = self.root / '.worktrees/swag-pr-1'
+        self.wt.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(self.wt)], check=True)
+        subprocess.run(['git', '-C', str(self.wt), '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-qm', 'test'], check=True)
+        self.handbook = self.root / 'handbook'
+        self.handbook.write_text('handbook')
+        self.env = {**os.environ, 'RV': str(self.root), 'HANDBOOK': str(self.handbook), 'K3S_SSH': 'fake',
+                    'REVIEW_ENV': 'k3s', 'PATH': f'{self.bin}:{os.environ["PATH"]}', 'REVIEW_PIPELINE_HOME': str(self.root / 'ledger')}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_suite(self, *args):
+        return subprocess.run([str(self.root / 'reports/reviews/tools/rv'), 'run_tests_rc', '1', *args], env=self.env, capture_output=True, text=True)
+
+    def test_real_shell_marker_receipts_and_injection(self):
+        self.env["WORK"] = str(self.root / "temporary-post-status")
+        for args, marker in ((IntegrationSuite.NORMAL, 'not own_services'), (IntegrationSuite.OWN, 'own_services')):
+            r = self.run_suite(*args)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn('R1::arg=' + marker, r.stdout)
+            self.assertIn('pytest_args=' + ' '.join(args), r.stdout)
+        receipts = list((self.root / 'reports/reviews/evidence/1/gates/integration-runs').glob('*.json'))
+        self.assertEqual(len(receipts), 2)
+        self.assertEqual({json.loads(p.read_text())['head'] for p in receipts}, {subprocess.check_output(['git', '-C', str(self.wt), 'rev-parse', 'HEAD'], text=True).strip()})
+        victim = self.root / 'injected'
+        r = self.run_suite('tests/integration', '--integration-own-services', '-n', '0', f'$(touch${{IFS}}{victim})')
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse(victim.exists())
+
+    def test_real_pytest_selects_complementary_groups(self):
+        # Exercise the real shell and pytest, not a string-only command mock.
+        try:
+            subprocess.run([sys.executable, '-m', 'pytest', '--version'], check=True, capture_output=True)
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            self.skipTest('pytest is not installed in this interpreter')
+        integration = self.wt / 'tests/integration'
+        integration.mkdir(parents=True)
+        (integration / 'test_groups.py').write_text(
+            'import pytest\n'
+            'def test_normal(): print("R1::normal")\n'
+            '@pytest.mark.own_services\ndef test_own(): print("R1::own")\n')
+        (self.wt / 'pytest.ini').write_text('[pytest]\nmarkers =\n    own_services: isolated services\n')
+        subprocess.run(['git', '-C', str(self.wt), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(self.wt), '-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixtures'], check=True)
+        python = self.bin / 'python'
+        python.unlink()
+        python.symlink_to(sys.executable)
+        stub = self.root / 'reports/reviews/tools/k3s.sh'
+        stub.write_text('#!/bin/sh\ncd "$4" || exit 1\nexec sh -c "$5"\n')
+        self.env['PYTHONDONTWRITEBYTECODE'] = '1'
+        for alias, expected, excluded in (('--integration-not-own-services', 'normal', 'own'),
+                                          ('--integration-own-services', 'own', 'normal')):
+            with self.subTest(alias=alias):
+                result = self.run_suite('tests/integration', alias)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('R1::' + expected, result.stdout)
+                self.assertNotIn('R1::' + excluded, result.stdout)
+
+    def test_configured_worktree_prefix_for_numeric_and_path_targets(self):
+        renamed = self.wt.with_name('custom-pr-1')
+        self.wt.rename(renamed)
+        self.env['WT_PREFIX'] = 'custom-pr-'
+        for target in ('1', str(renamed)):
+            result = subprocess.run([str(self.root / 'reports/reviews/tools/rv'), 'run_tests_rc', target, *IntegrationSuite.OWN], env=self.env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(len(list((self.root / 'reports/reviews/evidence/1/gates/integration-runs').glob('*.json'))), 2)
+
+    def test_worktree_changed_during_run_cannot_make_receipt(self):
+        stub = self.root / 'reports/reviews/tools/k3s.sh'
+        stub.write_text('#!/bin/sh\ntouch "$4/changed.py"\necho "8 passed"\necho "R0::pytest_rc=0"\n')
+        result = self.run_suite(*IntegrationSuite.OWN)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertFalse((self.root / 'reports/reviews/evidence/1/gates/integration-runs').exists())
+
+    def test_dirty_and_side_tree_cannot_make_receipt(self):
+        (self.wt / 'tests').mkdir()
+        (self.wt / 'tests/untracked.py').write_text('modified')
+        self.assertEqual(self.run_suite(*IntegrationSuite.OWN).returncode, 0)
+        self.assertFalse((self.root / 'reports/reviews/evidence/1/gates/integration-runs').exists())
 
 
 class DocsOnly(unittest.TestCase):
@@ -1880,6 +1987,10 @@ sys.stdout.buffer.write((f[key] + '\\n').encode())
         (self.tmp / 'post/9.seen').unlink()
         self.stops('no 9.seen')
 
+    def test_post_guard_calls_pipeline_status_with_temporary_work(self):
+        self.script('tools/pipeline_status.sh', '#!/bin/sh\n[ "$WORK" = "$POST_DIR/9-status" ] || exit 1\necho "GATE 03 PASS"\n')
+        self.passes()
+
     def test_a_red_pipeline_status_stops(self):
         self.script('tools/pipeline_status.sh', '#!/bin/sh\necho "GATE 05 FAIL something long"\nexit 1\n')
         self.stops('pipeline_status is red: GATE 05 FAIL somethi ')
@@ -1938,6 +2049,56 @@ sys.stdout.buffer.write((f[key] + '\\n').encode())
         self.passes()
         self.assertFalse(list(self.tmp.rglob('pwned')))
         self.assertNotIn('pwned', (self.tmp / 'post/9-guard.sh').read_text())
+
+
+class PostGuardIntegrationEvidence(unittest.TestCase):
+    def test_post_guard_work_override_uses_permanent_receipts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / 'repo'
+            repo.mkdir()
+            def git(*args):
+                return subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@t', *args], capture_output=True, text=True, check=True).stdout.strip()
+            git('init', '-q')
+            (repo / 'a.py').write_text('x = 1\n')
+            git('add', '-A')
+            git('commit', '-qm', 'base')
+            base = git('rev-parse', 'HEAD')
+            test = repo / 'tests/integration/test_x.py'
+            test.parent.mkdir(parents=True)
+            test.write_text('def test_x(): pass\n')
+            git('add', '-A')
+            git('commit', '-qm', 'head')
+            head = git('rev-parse', 'HEAD')
+            git('update-ref', 'refs/remotes/origin/develop', base)
+            git('worktree', 'add', '-q', '--detach', str(repo / '.worktrees/wt-9'), head)
+            evidence = repo / 'reports/reviews/evidence/9'
+            receipt_dir = evidence / 'gates/integration-runs'
+            receipt_dir.mkdir(parents=True)
+            for index, args in enumerate((IntegrationSuite.NORMAL, IntegrationSuite.OWN)):
+                (receipt_dir / f'{index}.json').write_text(json.dumps(dict(head=head, args=args, rc='0')))
+            (evidence / 'runs.txt').write_text(
+                block(f'trial merge {head[:10]}', '9 passed')
+                + block(f'new test on develop code {head[:10]}', '1 failed')
+                + 'only on trial: 0\n')
+            bindir = root / 'bin'
+            bindir.mkdir()
+            (bindir / 'gh').write_text(StackedBase.FAKE_GH)
+            (bindir / 'gh').chmod(0o755)
+            handbook = root / 'handbook.md'
+            handbook.write_text('x')
+            post_work = root / 'post/9-status'
+            env = {'PATH': f'{bindir}:{pathlib.Path(sys.executable).parent}:{NODE_DIR}:/usr/bin:/bin', 'RV': str(repo), 'HANDBOOK': str(handbook),
+                   'REVIEWER': 'r', 'REPO': 'o/r', 'WT_PREFIX': 'wt-', 'FAKE_HEAD': head, 'FAKE_BASE': 'develop', 'FAKE_BODY': 'change',
+                   'FAKE_PARENT_REF': '', 'GATES': '03', 'WORK': str(post_work)}
+            result = subprocess.run([str(HERE / 'rv'), 'pipeline_status', '9'], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('PASS   integration-suite', (post_work / '03-runs.log').read_text())
+            self.assertFalse((post_work / 'integration-runs').exists())
+            (receipt_dir / '1.json').unlink()
+            result = subprocess.run([str(HERE / 'rv'), 'pipeline_status', '9'], capture_output=True, text=True, env=env)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('FAIL   integration-suite', (post_work / '03-runs.log').read_text())
 
 
 class NonAsciiChangedFile(unittest.TestCase):

@@ -1,6 +1,7 @@
 // check_runs [--head SHA] [--changed FILE] <log>...: each "== ... ==" block of an evidence log must prove the run happened before anyone reads it.
 // rv run_pr_tests drops pytest's exit code (replay/rc-loss.txt), so a block without pytest_rc= cannot tell "nothing failed" from "nothing ran".
-import { basename } from "node:path";
+import { basename, join } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
 import { readText, repr } from "./python.ts";
 import { CRASH } from "./shell.ts";
 
@@ -9,14 +10,28 @@ const SUMMARY = /\b(\d+) (passed|failed|errors?)\b/;
 const TEST_FILE = /(^|\/)test_[^/]*\.py$|_test\.py$|\.(test|spec)\.[jt]sx?$/;
 
 const INTEGRATION_FILE = /^tests\/integration\/.*\.py$/;
-const NARROWED = /^(-k|--deselect|--ignore)/;
-
-// The merge queue runs all of tests/integration with xdist, which no PR check does: a crash between files only shows there.
-function ranWholeSuite(body: string): boolean {
-  return [...body.matchAll(/^pytest_args=(.*)$/gm)].some((match) => {
-    const args = match[1]!.split(/\s+/);
-    return args.some((arg) => /^tests\/integration\/?$/.test(arg)) && args.includes("-n") && !args.some((arg) => NARROWED.test(arg));
-  });
+// Only the two exact, unfiltered commands are suite evidence. The receipts are written
+// by run_tests_rc, not inferred from a title or copied pytest_args in a runs log.
+const SUITES = {
+  normal: ["tests/integration", "--integration-not-own-services", "-n", "logical", "--dist", "loadfile", "--max-worker-restart=0"],
+  own: ["tests/integration", "--integration-own-services", "-n", "0"],
+} as const;
+function suiteReceipts(dir: string | undefined, head: string): Set<string> {
+  const found = new Set<string>();
+  if (!dir) return found;
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!/^[a-f0-9-]+\.json$/.test(name)) continue;
+      try {
+        const receipt = JSON.parse(readFileSync(join(dir, name), "utf8"));
+        if (typeof receipt.head !== "string" || !receipt.head.startsWith(head) || !["0", "1"].includes(receipt.rc)) continue;
+        for (const [group, expected] of Object.entries(SUITES)) {
+          if (JSON.stringify(receipt.args) === JSON.stringify(expected)) found.add(group);
+        }
+      } catch { /* A partial or invalid receipt cannot prove a run. */ }
+    }
+  } catch { /* Missing evidence is a failed gate, not a skipped one. */ }
+  return found;
 }
 
 let fails = 0;
@@ -31,8 +46,10 @@ function option(args: string[], name: string): string | undefined {
 }
 
 function main(args: string[]): number {
-  const head = option(args, "--head")?.slice(0, 10);
+  const fullHead = option(args, "--head");
+  const head = fullHead?.slice(0, 10);
   const changedFile = option(args, "--changed");
+  const integrationEvidence = option(args, "--integration-evidence");
   let changed: string[] | undefined;
   if (changedFile !== undefined) {
     try {
@@ -84,9 +101,9 @@ function main(args: string[]): number {
     mine = blocks.filter((block) => block.title.includes(head));
   }
   if (head && changed?.some((file) => INTEGRATION_FILE.test(file))) {
-    const full = mine.find((block) => ranWholeSuite(block.body));
-    if (full) say("PASS", "integration-suite", full.where);
-    else say("FAIL", "integration-suite", `PR đổi tests/integration: chưa có lần chạy cả bộ trên head ${head} (rv run_tests_rc <PR> tests/integration -n logical --dist loadfile --max-worker-restart=0)`);
+    const suites = suiteReceipts(integrationEvidence, fullHead!);
+    if (suites.has("normal") && suites.has("own")) say("PASS", "integration-suite", "có cả hai lượt trên head (rc 0 hoặc 1)");
+    else say("FAIL", "integration-suite", `PR đổi tests/integration: thiếu ${[...(!suites.has("normal") ? ["nhóm thường"] : []), ...(!suites.has("own") ? ["own_services"] : [])].join(" và ")} trên head ${head}. Chạy: rv run_tests_rc <PR> tests/integration --integration-not-own-services -n logical --dist loadfile --max-worker-restart=0; rv run_tests_rc <PR> tests/integration --integration-own-services -n 0`);
   }
   const trial = /only on trial: (\d+)/.exec(scope);
   if (trial) say("PASS", "trial-vs-develop", `only on trial = ${trial[1]}`);

@@ -21,6 +21,7 @@ case "$cmd" in
     line=$(sed -n "\${n}p" "$NODE_DIR/states"); [ -n "$line" ] || line=$(tail -1 "$NODE_DIR/states"); echo "$line" ;;
   *"create -f -"*) cat > "$NODE_DIR/pod.yaml"; [ -z "$FAKE_STOP_ON_CREATE" ] || kill -TERM $PPID ;;
   *"tar -x"*) cat > "$NODE_DIR/shipped.tar"
+    [ -z "$FAKE_COPY_HANG" ] || exec sleep 30
     # ssh here is a child of the copy pipeline's sh, whose parent is the driver
     [ -z "$FAKE_STOP_ON_COPY" ] || { echo $$ > "$NODE_DIR/copy.pid"; kill -TERM $(ps -o ppid= -p $PPID); exec sleep 30; } ;;
   *"bash -s"*) cat > "$NODE_DIR/sweep.sh" ;;
@@ -510,4 +511,14 @@ test("run_pr_tests.sh with a k3s host runs on the node, filters the pod's output
   assert.match(hung.stderr, /test chạy quá 2s/);
   const local = await go({ REVIEW_ENV: "local" });
   assert.match(local.stderr, /no compose\.yaml/);
+});
+
+test("rv_k3s.sh stops a copy that hangs, with exit 125, and deletes the pod so that the next try gets a new one", async () => {
+  const node = k3sNode([READY]);
+  const started = Date.now();
+  const result = await node.run({ RV_COPY_TIMEOUT: "2", FAKE_COPY_HANG: "1" });
+  assert.equal(result.code, 125, result.stderr);
+  assert.match(result.stderr, /chép mã PR vào pod .* quá 2s/);
+  assert.match(node.calls(), /delete/);
+  assert.ok(Date.now() - started < 20_000, "the copy was waited for");
 });

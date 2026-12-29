@@ -5,6 +5,7 @@
 //   queue:  the pod waits (Pending) until the node has room for it. Waiting is free: RV_QUEUE_WAIT (default 1200 s) only caps how long we are willing to wait, so a slot is found well inside an agent tool call.
 //           While it waits for room, kept pods of this machine that no run holds are deleted, oldest first, one at a time: each one reserves
 //           CPU until the node's deadline, so idle ones filled the node and reviews waited on each other. Not with K3S_SSH=local.
+//   copy:   the worktree goes into the pod. Capped by RV_COPY_TIMEOUT (default 300 s): an ssh channel can stay open and dead.
 //   setup:  starts databases, builds the schema. Capped by RV_SETUP_TIMEOUT (default 600 s).
 //   run:    <command> in the pod. RV_RUN_TIMEOUT (default 1500 s) starts only here, once the pod is ready and set up.
 //   kept:   the pod stays for the next run of the same PR from this machine (name rv-<profile>-<PR>-<host>-keep): a fresh pod cost 2 s to start, 1 s to ship the code and
@@ -205,6 +206,7 @@ export async function main([here, ...argv]: string[]): Promise<number> {
     const deadline = setting("RV_POD_DEADLINE", 5400);
     const queueWait = setting("RV_QUEUE_WAIT", 1200);
     const runTimeout = setting("RV_RUN_TIMEOUT", 1500);
+    const copyTimeout = setting("RV_COPY_TIMEOUT", 300);
     const setupTimeout = setting("RV_SETUP_TIMEOUT", 600);
     const poll = setting("RV_POLL", 2);
     const pytestStores = env.RV_PYTEST_STORES === "1" ? "1" : "0";
@@ -378,7 +380,9 @@ done
     // gzip: the link to the node is a relay at about 170 KB/s, so the raw 28 MB tree took minutes; gzip brings it to about 6.6 MB.
     const excluded = ["./.git", "./.venv", "./reports", "./node_modules", "__pycache__", ".pytest_cache"].map((path) => `--exclude=${path}`).join(" ");
     const shipped = await supervised("sh", ["-c", `tree=$1; shift; tar -C "$tree" -cz --no-xattrs ${excluded} . | "$@"`, "sh", wt, shell, ...shellArgs, `kubectl -n ${ns} exec -i ${pod} -c runner -- ${unpack}`],
-      { detached: true, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, COPYFILE_DISABLE: "1" } });
+      { detached: true, stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, COPYFILE_DISABLE: "1" } }, copyTimeout);
+    // 125, not 124: run_pr_tests tries an unusable pod once more, and this one is deleted on the way out.
+    if (shipped.killed) abort(`ABORT: chép mã PR vào pod ${pod} quá ${copyTimeout}s (kết nối treo), đã dừng`);
     if (shipped.status !== 0) abort(`ABORT: không chép được mã PR vào pod ${pod}`);
 
     const piped = async (inputFile: string, output: number | "inherit", line: string, limit: number) => {

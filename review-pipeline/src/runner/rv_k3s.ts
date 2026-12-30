@@ -310,7 +310,7 @@ export async function main([here, ...argv]: string[]): Promise<number> {
       if (takeLock(path)) lock = path;
     }
     const schemaDirs = (env.RV_SCHEMA_DIRS ?? "").split(/\s+/).filter(Boolean);
-    let schema = schemaDirs.length ? schemaHash(wt, schemaDirs) : "-";
+    let schema = schemaDirs.length ? schemaHash(wt, schemaDirs) : "none";
     // A pytest-only setup leaves the stores empty; direct commands need the initialized environment instead.
     if (profile === "swag-server" && pytestStores === "1") schema = sha(`${schema}-pytest`);
 

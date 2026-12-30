@@ -36,7 +36,7 @@ esac
 exit 0
 `;
 
-function k3sNode(states: string[], name = "wt") {
+function k3sNode(states: string[], name = "wt", profile = "swag-server") {
   const dir = mkdtempSync(join(tmpdir(), "fake-node-"));
   writeFileSync(join(dir, "ssh"), FAKE_NODE, { mode: 0o755 });
   writeFileSync(join(dir, "states"), states.join("\n") + "\n");
@@ -46,7 +46,7 @@ function k3sNode(states: string[], name = "wt") {
   const engine = join(dirname(new URL(import.meta.url).pathname), "..", "..", "review-pipeline");
   const run = (extraEnv: Record<string, string> = {}, pr = "19372", command = "echo hi") =>
     new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-      const child = spawn("sh", [join(engine, "rv"), "k3s", "run", "swag-server", pr, wt, command], {
+      const child = spawn("sh", [join(engine, "rv"), "k3s", "run", profile, pr, wt, command], {
         env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME, TMPDIR: dir, RV_LOCK_DIR: dir, NODE_DIR: dir, K3S_SSH: "root@node", REPO: "o/swag-server", RV_POLL: "1", REVIEW_PIPELINE_HOME: dir, ...extraEnv },
       });
       let stdout = "";
@@ -209,6 +209,12 @@ for _ in range(2):
     state.update({'swag_tpl_test': {'new': 1}, 'swag_gw1_test': {'new': 1}, 'redis': {'new': 1}, 'mongo': {'new': 1}})
 `;
   execFileSync("python3", ["-c", check, reset], { stdio: "pipe" });
+});
+
+test("rv_k3s.sh labels the pod of a profile without schema folders with a value Kubernetes accepts", async () => {
+  const node = k3sNode([READY], "wt", "openim");
+  assert.equal((await node.run()).code, 0);
+  assert.match(readFileSync(join(node.dir, "pod.yaml"), "utf8"), /rv\/schema: "none"/);
 });
 
 test("rv_k3s.sh separates pytest-only stores from the initialized environment for direct commands", async () => {

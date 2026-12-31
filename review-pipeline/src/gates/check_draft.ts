@@ -268,6 +268,17 @@ const definitions = (wt: string, name: string): [string, number][] =>
 const deletesSomething = (wt: string, name: string) =>
   definitions(wt, name).some(([path, line]) => vocab().delete.test(splitLines(git(wt, "show", `HEAD:${path}`)).slice(line, line + DELETER_WINDOW).join("\n")));
 
+// A TTL index deletes by the database itself, so no function can be named. Accepted only when the row is that very
+// delete site, the scanner saw `expireAfterSeconds` there, and the line at HEAD still says it.
+function ttlIndex(wt: string, deletes: string[][], site: string, source: string): boolean {
+  const cited = source.match(/\bTTL\b[^`]*`([^`\s]+):(\d+)`/);
+  if (!cited) return false;
+  const at = `${cited[1]}:${cited[2]}`;
+  const ttl = "expireAfterSeconds";
+  return strip(site, "` ") === at && deletes.some((one) => one[1] === at && one.slice(2).join(" ").includes(ttl))
+    && (splitLines(git(wt, "show", `HEAD:${cited[1]}`))[Number(cited[2]) - 1]?.includes(ttl) ?? false);
+}
+
 export function checkDeletes(text: string, body: string, deletes: string[][], wt: string, root: string, event: string | null, override: boolean, final = true) {
   if (!deletes.length) return say("PASS", "data-delete", "diff không có điểm xoá");
   const rows = table(section(text, "Dữ liệu bị xoá"));
@@ -288,10 +299,11 @@ export function checkDeletes(text: string, body: string, deletes: string[][], wt
     const defined = !!fn && definitions(wt, fn).length > 0;
     // A row the draft marks `N/A:` claims there is no deleter (a false alarm of the scanner): the name still has to exist, it need not delete.
     const none = has(String.raw`(?i)^n/?a\b`, truth);
-    const real = defined && (none || deletesSomething(wt, fn!));
-    const why = real
+    const ttl = ttlIndex(wt, deletes, row[0]!, source);
+    const real = ttl || (defined && (none || deletesSomething(wt, fn!)));
+    const why = ttl ? "TTL index của database, dòng đó ở HEAD có expireAfterSeconds" : real
       ? none ? "có def, dòng N/A nên không cần lệnh xoá" : `có def và trong ${DELETER_WINDOW} dòng sau có lệnh xoá`
-      : defined ? `có def nhưng không có lệnh xoá nào trong ${DELETER_WINDOW} dòng sau (khớp triggers.delete)` : "không tìm thấy def hay func";
+      : defined ? `có def nhưng không có lệnh xoá nào trong ${DELETER_WINDOW} dòng sau (khớp triggers.delete)` : "không tìm thấy def hay func (database tự xoá theo TTL thì ghi: TTL index `path:line`, đúng dòng ở cột điểm xoá)";
     say(real ? "PASS" : "FAIL", "data-source", `lệnh xoá ở nguồn ${repr(source)}: ${why}`);
     // Comparing with develop let #19233 pass: develop deleted even more. Only the source of truth can accept a loss.
     const agreed = has(String.raw`(?i)^đồng ý`, truth);

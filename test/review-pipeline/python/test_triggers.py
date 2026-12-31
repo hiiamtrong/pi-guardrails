@@ -332,6 +332,23 @@ class DraftGate(unittest.TestCase):
     def test_a_name_that_does_not_exist_fails(self):
         self.assertIn('không tìm thấy def', self.run_rows(fn='ghost'))
 
+    def test_a_ttl_index_is_a_source_of_deletion_only_on_its_own_line(self):
+        (self.wt / 'models.py').write_text("meta = {\n    'expireAfterSeconds': 60,\n}\n")
+        git(self.wt, 'add', '-A')
+        git(self.wt, 'commit', '-qm', 'ttl')
+
+        def run(site, cited, seen="'expireAfterSeconds': 60,"):
+            row = f'| {site} | claim | 1 → 0 | 0 → 0 | TTL index `{cited}` | đồng ý: svc.py:3 | Accepted. | evidence/both.txt |'
+            text = '## Dữ liệu bị xoá hoặc drop\n\n| a | b | c | d | e | f | g | h |\n|---|---|---|---|---|---|---|---|\n' + row + '\n'
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.cd.check_deletes(text, 'Accepted.', [('DATA_DELETE', 'models.py:2', 'cached', seen)], str(self.wt), str(self.root), 'APPROVE', False, False)
+            return out.getvalue()
+
+        self.assertIn('PASS   data-source', run('models.py:2', 'models.py:2'))
+        for args in [('models.py:2', 'models.py:1'), ('svc.py:3', 'models.py:2'), ('models.py:2', 'models.py:2', 'db.x.delete()')]:
+            self.assertIn('FAIL   data-source', run(*args), args)
+
     def test_agreement_must_point_somewhere(self):
         for truth in ['đồng ý: asked nobody', 'đồng ý: đã hỏi Joel trên Slack', 'đồng ý: v2 ok', 'đồng ý: the note was defaced']:
             self.assertIn('FAIL   data-agree', self.run_rows(truth=truth), truth)

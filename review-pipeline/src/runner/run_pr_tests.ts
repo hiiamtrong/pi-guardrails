@@ -169,7 +169,7 @@ export async function main([toolsDir, target = "", ...pytest]: string[]): Promis
     # The image's venv has no pip of its own: uv installs into the interpreter that runs pytest, pip is the fallback for an image without uv.
     if command -v uv >/dev/null; then uv pip install -q --python "$(command -v python)" pytest pytest-flask pytest-mock pytest-forked pytest-xdist testcontainers
     else pip install -q pytest pytest-flask pytest-mock pytest-forked pytest-xdist testcontainers; fi
-    PYTHONPATH=/usr/src/app:/tmp/.local/lib/python3.12/site-packages python -m pytest -q -s -p no:cacheprovider -rfE ${words}
+    PYTHONPATH=/usr/src/app:/usr/src/app/libs:/tmp/.local/lib/python3.12/site-packages python -m pytest -q -s -p no:cacheprovider -rfE ${words}
   `;
     // compose.review.yaml mounts the checkout read-only and gives /tmp to the run alone: the PR's tests cannot touch the evidence the gates read.
     const args = composeArgs([

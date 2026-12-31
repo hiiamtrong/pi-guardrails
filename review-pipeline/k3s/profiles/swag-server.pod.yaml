@@ -79,7 +79,7 @@ spec:
         - { name: HOME, value: /tmp }
         - { name: SWAG_RUNNING_IN_TESTS, value: "1" }
         - { name: PYTHONOPTIMIZE, value: "0" }
-        - { name: PYTHONPATH, value: /usr/src/app }
+        - { name: PYTHONPATH, value: "/usr/src/app:/usr/src/app/libs" }
         # `-n logical` would start one worker (~500 MB) per node core.
         - { name: PYTEST_XDIST_AUTO_NUM_WORKERS, value: "4" }
         - { name: DOCKER_HOST, value: "tcp://127.0.0.1:2375" }

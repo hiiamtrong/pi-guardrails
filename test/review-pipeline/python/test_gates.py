@@ -1718,6 +1718,12 @@ class SummaryGate(unittest.TestCase):
             out = self.run_cli(rules, 'Planned event: `APPROVE`\n\n' + self.BODY + '\n')
             self.assertIn('FAIL   summary ', out)
 
+    def test_main_rechecks_the_comment_table_step_01_passed(self):
+        for kind, verdict in [('xác nhận', 'FAIL'), ('đúng', 'PASS')]:
+            table = f'## Comment đã có\n\n| id | ai | nói gì | loại | bằng chứng |\n|---|---|---|---|---|\n| inline:1 | han | x | {kind} | probe.txt |\n\n'
+            self.assertIn(f'{verdict}   comment-table', self.run_cli('', 'Planned event: `COMMENT`\n\n' + table + self.BODY + '\n'))
+        self.assertIn('FAIL   comment-table', self.run_cli('', 'Planned event: `COMMENT`\n\n' + self.BODY + '\n'))
+
     def test_main_reads_the_event_from_its_own_line_not_from_a_quote(self):
         out = self.run_cli('', '> Event: `APPROVE`\n\n- Planned event: `COMMENT`\n\n' + self.BODY + '\n')
         self.assertIn('Planned event = COMMENT', out)

@@ -1,13 +1,14 @@
 // Sinh danh sách id cho guard từ bảng "## Comment đã có" của bản nháp, thay cho `rv comments_seen --ids` (lệnh đó
 // ghi mọi id đang có, kể cả cái chưa ai đọc, nên guard xanh ngay). Đồng thời kiểm từng dòng đã xếp loại thật.
 // In "kind:id" đã sort ra stdout, lỗi ra stderr. Exit 1 nếu thiếu bảng, bảng ghi "điền sau", hoặc có dòng xếp loại không hợp lệ.
+import { isMain } from "../is_main.ts";
 import { readText, repr } from "./python.ts";
 
 const KINDS = ["đúng", "vô hại", "không thuộc pr này", "chưa kiểm"];
 const ONLY_READ = /chưa chạy|chỉ đọc|not run|only read/iu;
 
-function main(path: string): number {
-  const text = readText(path);
+/** The ids the draft's comment table classifies, and what is wrong with the table. */
+export function commentTable(text: string): { ids: string[]; errors: string[] } {
   const section = /^## Comment đã có[^\n]*\n(.*?)(?=^## |(?![\s\S]))/ms.exec(text);
   const errors: string[] = [];
   const ids = new Set<string>();
@@ -32,9 +33,12 @@ function main(path: string): number {
     else if (label === "vô hại" && ONLY_READ.test(evidence)) errors.push(`${key} xếp "vô hại" chỉ bằng đọc code (${repr([...evidence].slice(0, 60).join(""))}): chạy thử, hoặc đổi thành "chưa kiểm"`);
     ids.add(key);
   }
-  for (const error of errors) console.error(`TABLE: ${error}`);
-  console.log([...ids].sort().join("\n"));
-  return errors.length ? 1 : 0;
+  return { ids: [...ids].sort(), errors };
 }
 
-process.exitCode = main(process.argv[2]!);
+if (isMain(import.meta)) {
+  const { ids, errors } = commentTable(readText(process.argv[2]!));
+  for (const error of errors) console.error(`TABLE: ${error}`);
+  console.log(ids.join("\n"));
+  process.exitCode = errors.length ? 1 : 0;
+}

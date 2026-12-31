@@ -10,6 +10,7 @@ import { loadTriggers, pyRegex } from "../scan/triggers_config.ts";
 import * as consumerImpact from "./consumer_impact.ts";
 import { localPaths } from "./local_paths.ts";
 import { escapeRe, head, readText, repr, reprList } from "./python.ts";
+import { commentTable } from "./seen_from_table.ts";
 import { byBytes } from "./shell.ts";
 import { isMain } from "../is_main.ts";
 
@@ -489,6 +490,9 @@ export function cli(argv: string[]): number {
   const body = text.match(re(String.raw`(?s)\*\*Body \(EN, sẽ post\):\*\*\n\n(.*?)\n\n\*\*Vì sao`))?.[1] ?? "";
   const outgoing = body + posted("(?:Comment|Reply)", text).join("\n");
 
+  // Step 01 checked this table, but the draft is edited after it: a bad row must stop here, not at the post.
+  const { errors } = commentTable(text);
+  say(errors.length ? "FAIL" : "PASS", "comment-table", errors.length ? errors.join("; ") : "bảng Comment đã có hợp lệ");
   checkLocalPaths(outgoing);
   checkPoints(body, event);
   checkBodyLength(body, process.env.RULES);

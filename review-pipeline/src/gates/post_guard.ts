@@ -53,52 +53,82 @@ function guard({ repo, reviewer, pr, draft, dev10, event, "files-sha": filesSha,
   const state = gh(["api", `repos/${repo}/pulls/${pr}`, "--jq", '"\\(.state) \\(.merged) \\(.head.sha) \\(.base.ref)"'], "could not read the PR");
   const [prState, merged, prHead, prBase = ""] = state.split(" ");
   if (`${prState} ${merged} ${prHead}` !== `open false ${review.commit_id}`) fail(`PR state changed: ${state}`);
-  if (run(join(tools, "rv"), ["check_base", repo, pr, prBase]).code !== 0) {
-    fail(`PR base is ${prBase}: not ${branch}, and not the open branch of a parent PR named under PR Dependencies`);
-  }
-  const changed = gh(["api", "--paginate", `repos/${repo}/pulls/${pr}/files?per_page=100`, "--jq", ".[].filename"], "could not list the PR's files");
-  if (sha16(lines(changed).sort(byBytes).map((name) => `${name}\n`).join("")) !== filesSha) fail(`the PR's file list changed: ${changed.replaceAll("\n", " ")}`);
+  // Past this point every check runs, so one press names all that is wrong. Each problem is one line, and any one of them refuses the post.
+  const problems: string[] = [];
+  const check = (body: () => void) => {
+    try {
+      body();
+    } catch (error) {
+      problems.push((error instanceof Error ? error.message : String(error)).replaceAll("\n", " "));
+    }
+  };
 
-  const dev = gh(["api", `repos/${repo}/branches/${branch}`, "--jq", ".commit.sha"], `could not read ${branch}`);
-  if (!/^[0-9a-f]{40}$/.test(dev)) fail(`unexpected ${branch} sha: ${dev}`);
-  if (dev.slice(0, 10) !== dev10) checkMove(repo, branch, dev10, dev);
-
-  // Raw bytes, so the hash matches `shasum` on a description with CRLF line ends.
-  const body = spawnSync("gh", ["api", `repos/${repo}/pulls/${pr}`, "--jq", ".body"], { stdio: ["ignore", "pipe", "inherit"], maxBuffer: 64 * 1024 * 1024 });
-  if (body.status !== 0) fail("could not read the description");
-  writeFileSync(join(out, `${draft}-desc.txt`), body.stdout);
-  if (sha16(body.stdout) !== desc) fail("description changed, point 6 relies on it");
-
-  // #19233: a .seen dumped from the live list made this check pass for comments nobody had read.
-  if (!statSync(`${draft}.seen`, { throwIfNoEntry: false })?.isFile()) fail(`no ${draft}.seen`);
-  const table = run(join(tools, "rv"), ["seen_from_table", draftPath]);
-  const seen = readFileSync(`${draft}.seen`, "utf8").replace(/\n$/, "").split("\n").sort(byBytes).join("\n").replace(/\n+$/, "");
-  if (table.code !== 0 || table.out !== seen) fail(`${draft}.seen is not the draft's Comment table`);
-
-  const statusFile = join(out, `${draft}-status.txt`);
-  const log = openSync(statusFile, "w");
-  const status = spawnSync(join(tools, "rv"), ["pipeline_status", pr], {
-    env: { ...process.env, DRAFT: draftPath, WORK: join(out, `${draft}-status`) }, stdio: ["ignore", log, log],
+  check(() => {
+    if (run(join(tools, "rv"), ["check_base", repo, pr, prBase]).code !== 0) {
+      fail(`PR base is ${prBase}: not ${branch}, and not the open branch of a parent PR named under PR Dependencies`);
+    }
   });
-  closeSync(log);
-  if (status.status !== 0) {
-    const red = readFileSync(statusFile, "utf8").split("\n").filter((line) => / (FAIL|ABORT) /.test(line));
-    fail(`pipeline_status is red: ${red.map((line) => `${head(line, 20)} `).join("")}`);
-  }
+  check(() => {
+    const changed = gh(["api", "--paginate", `repos/${repo}/pulls/${pr}/files?per_page=100`, "--jq", ".[].filename"], "could not list the PR's files");
+    if (sha16(lines(changed).sort(byBytes).map((name) => `${name}\n`).join("")) !== filesSha) fail(`the PR's file list changed: ${changed.replaceAll("\n", " ")}`);
+  });
 
-  // Every review and comment on the PR, bots included, must be in the list written after reading and classifying them.
-  const unseen = run(join(rv, "reports/reviews/tools/rv"), ["comments_seen", pr, "--unseen", join(postDir, `${draft}.seen`)]);
-  if (unseen.code !== 0) fail(`comments not in the draft (rc=${unseen.code}): ${unseen.out.split("\n").map((line) => head(line, 200)).join("|")}`);
-  const pin = spawnSync("shasum", ["-a", "256", "-c", `${draft}.approved.sha256`], { stdio: ["ignore", "ignore", "inherit"] });
-  if (pin.status !== 0) fail("payload differs from the approved text");
+  let dev = "";
+  check(() => {
+    dev = gh(["api", `repos/${repo}/branches/${branch}`, "--jq", ".commit.sha"], `could not read ${branch}`);
+    if (!/^[0-9a-f]{40}$/.test(dev)) fail(`unexpected ${branch} sha: ${dev}`);
+    if (dev.slice(0, 10) !== dev10) checkMove(repo, branch, dev10, dev);
+  });
 
-  // The POST sends these files, not the draft step 05 read: a rebuilt-late or edited one can still carry a local path.
-  const replies = readdirSync(".").filter((name) => name.startsWith(`${draft}.reply-`) && name.endsWith(".json")).sort();
-  const local = run(join(tools, "rv"), ["check_local_paths", "--payload", `${draft}.review.json`, ...replies], "pipe");
-  if (local.code !== 0) {
-    fail(`the payload cites paths only this machine has: ${head([local.out, local.err].filter(Boolean).join("\n"), 300).replaceAll("\n", " ")}`);
-  }
+  check(() => {
+    // Raw bytes, so the hash matches `shasum` on a description with CRLF line ends.
+    const body = spawnSync("gh", ["api", `repos/${repo}/pulls/${pr}`, "--jq", ".body"], { stdio: ["ignore", "pipe", "inherit"], maxBuffer: 64 * 1024 * 1024 });
+    if (body.status !== 0) fail("could not read the description");
+    writeFileSync(join(out, `${draft}-desc.txt`), body.stdout);
+    if (sha16(body.stdout) !== desc) fail("description changed, point 6 relies on it");
+  });
 
+  check(() => {
+    // #19233: a .seen dumped from the live list made this check pass for comments nobody had read.
+    if (!statSync(`${draft}.seen`, { throwIfNoEntry: false })?.isFile()) fail(`no ${draft}.seen`);
+    const table = run(join(tools, "rv"), ["seen_from_table", draftPath]);
+    const seen = readFileSync(`${draft}.seen`, "utf8").replace(/\n$/, "").split("\n").sort(byBytes).join("\n").replace(/\n+$/, "");
+    if (table.code !== 0 || table.out !== seen) fail(`${draft}.seen is not the draft's Comment table`);
+  });
+
+  check(() => {
+    const statusFile = join(out, `${draft}-status.txt`);
+    const log = openSync(statusFile, "w");
+    const status = spawnSync(join(tools, "rv"), ["pipeline_status", pr], {
+      env: { ...process.env, DRAFT: draftPath, WORK: join(out, `${draft}-status`) }, stdio: ["ignore", log, log],
+    });
+    closeSync(log);
+    if (status.status !== 0) {
+      const red = readFileSync(statusFile, "utf8").split("\n").filter((line) => / (FAIL|ABORT) /.test(line));
+      fail(`pipeline_status is red: ${red.map((line) => `${head(line, 20)} `).join("")}`);
+    }
+  });
+
+  check(() => {
+    // Every review and comment on the PR, bots included, must be in the list written after reading and classifying them.
+    const unseen = run(join(rv, "reports/reviews/tools/rv"), ["comments_seen", pr, "--unseen", join(postDir, `${draft}.seen`)]);
+    if (unseen.code !== 0) fail(`comments not in the draft (rc=${unseen.code}): ${unseen.out.split("\n").map((line) => head(line, 200)).join("|")}`);
+  });
+  check(() => {
+    const pin = spawnSync("shasum", ["-a", "256", "-c", `${draft}.approved.sha256`], { stdio: ["ignore", "ignore", "inherit"] });
+    if (pin.status !== 0) fail("payload differs from the approved text");
+  });
+
+  check(() => {
+    // The POST sends these files, not the draft step 05 read: a rebuilt-late or edited one can still carry a local path.
+    const replies = readdirSync(".").filter((name) => name.startsWith(`${draft}.reply-`) && name.endsWith(".json")).sort();
+    const local = run(join(tools, "rv"), ["check_local_paths", "--payload", `${draft}.review.json`, ...replies], "pipe");
+    if (local.code !== 0) {
+      fail(`the payload cites paths only this machine has: ${head([local.out, local.err].filter(Boolean).join("\n"), 300).replaceAll("\n", " ")}`);
+    }
+  });
+
+  if (problems.length) fail(problems.join("\nABORT: "));
   const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(new Date());
   const pinned = lines(readFileSync(`${draft}.approved.sha256`, "utf8")).map((line) => line.slice(0, 16)).join("\n");
   return `guards passed at ${time} ICT (head ${review.commit_id.slice(0, 10)}, ${branch} ${dev.slice(0, 10)}, pin ${pinned})`;
